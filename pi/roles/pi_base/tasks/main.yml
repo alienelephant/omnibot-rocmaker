@@ -1,0 +1,66 @@
+# The Pi itself: the right OS, the packages, and SSH by key only.
+
+- name: A 64-bit OS (the services are built for aarch64)
+  ansible.builtin.assert:
+    that: ansible_facts.architecture == 'aarch64'
+    fail_msg: >-
+      This Pi runs {{ ansible_facts.architecture }}. Flash 64-bit Raspberry Pi OS Lite
+      (Bookworm or later).
+
+- name: glibc version
+  ansible.builtin.shell: ldd --version | head -1 | grep -oE '[0-9]+\.[0-9]+$'
+  register: glibc
+  changed_when: false
+
+- name: glibc 2.34 or later (what the cross-compiled services need)
+  ansible.builtin.assert:
+    that: glibc.stdout is version('2.34', '>=')
+    fail_msg: "glibc {{ glibc.stdout }} is too old: use Raspberry Pi OS Bookworm (12) or later."
+
+- name: Packages
+  ansible.builtin.apt:
+    name: [hostapd, dnsmasq, nftables, iw, rfkill]
+    update_cache: true
+    cache_valid_time: 86400
+
+- name: Wi-Fi isn't soft-blocked (Raspberry Pi OS blocks it until a country is set)
+  ansible.builtin.command: rfkill unblock wifi
+  changed_when: false
+
+# --------------------------------------------------------------------- SSH
+
+- name: Your SSH key is installed (checked before password logins are turned off)
+  ansible.builtin.stat:
+    path: "~{{ ansible_user }}/.ssh/authorized_keys"
+  register: authorized_keys
+  become: false
+
+- name: SSH by key only
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/10-omnibot.conf
+    mode: "0644"
+    content: |
+      # Managed by ansible (omnibot-rocmaker/pi, role pi_base)
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin no
+    validate: /usr/sbin/sshd -t -f %s
+  when: omnibot_ssh_keys_only and authorized_keys.stat.exists and authorized_keys.stat.size > 0
+  notify: Reload sshd
+
+# ------------------------------------------------------------------- Avahi
+
+- name: Is Avahi installed?
+  ansible.builtin.stat:
+    path: /etc/avahi/avahi-daemon.conf
+  register: avahi
+
+- name: Avahi (mDNS) stays off the bots' network (it keeps working on your LAN)
+  community.general.ini_file:
+    path: /etc/avahi/avahi-daemon.conf
+    section: server
+    option: deny-interfaces
+    value: "{{ omnibot_ap_dev }}"
+    mode: "0644"
+  when: avahi.stat.exists
+  notify: Restart avahi

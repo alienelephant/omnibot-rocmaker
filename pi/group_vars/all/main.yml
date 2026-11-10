@@ -1,0 +1,47 @@
+# --- the bots: id = roclink node address = the build env (bot1, bot2, bot3).
+# mac (optional): the bot's Wi-Fi MAC. With it the bot gets a fixed address
+# (10.42.1.<10+id>), and only those MACs may reach omnibot-cmd's port.
+omnibot_bots:
+  - { id: 1, name: Red, mac: "" }
+  - { id: 2, name: Blue, mac: "" }
+  - { id: 3, name: Green, mac: "" }
+
+# --- the access point (ARCHITECTURE.md 3.1): on a USB adapter with an in-kernel
+# mac80211 driver (mt76: MT7612U, MT7921AU), never the Pi's own brcmfmac, which
+# can't do WPA3 as an AP.
+omnibot_ap_iface: wlan1
+# Optional: the adapter's MAC. With it the adapter is always named `omniap`,
+# whichever order the Wi-Fi devices appear in at boot.
+omnibot_ap_mac: ""
+# The name the roles use (derived: don't set it).
+omnibot_ap_dev: "{{ 'omniap' if omnibot_ap_mac | length > 0 else omnibot_ap_iface }}"
+omnibot_ap_ssid: omnibot
+omnibot_ap_passphrase: "{{ vault_ap_passphrase }}"
+omnibot_ap_country: US
+omnibot_ap_channel: 6
+# wpa3: SAE only, PMF required (phones from Android 10 / iOS 13, the ESP32-S3).
+# transition: WPA2 and WPA3 (older phones; WPA2 clients lose per-client keys).
+# wpa2: the bench only.
+omnibot_ap_security: wpa3
+omnibot_ap_address: 10.42.1.1
+omnibot_ap_prefix: 24
+omnibot_ap_dhcp_range: 10.42.1.50,10.42.1.200
+
+# --- the services
+omnibot_cmd_port: 3335
+omnibot_net: "0x4F"
+omnibot_gateway_addr: "0xFF01"
+omnibot_bot_keys: "{{ vault_bot_keys }}"              # id -> 32 hex digits (provision.py)
+omnibot_operator_listen: "127.0.0.1:8081"             # ssh -L 8081:127.0.0.1:8081 the Pi
+omnibot_operator_password_hash: "{{ vault_operator_password_hash }}"
+omnibot_idle_timeout_s: 60
+omnibot_max_drive_s: 600
+omnibot_code_ttl_s: 600
+
+# --- building: on this machine, for the Pi 3 (64-bit). See README.md.
+omnibot_webapp_dir: "{{ playbook_dir }}/../webapp"
+omnibot_rust_target: aarch64-unknown-linux-gnu
+omnibot_build: true          # false: deploy what's already in webapp/target
+
+# --- the Pi itself
+omnibot_ssh_keys_only: true  # once your key is confirmed on the Pi

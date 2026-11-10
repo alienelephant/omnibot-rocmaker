@@ -1,0 +1,21 @@
+# Copy to vault.yml, fill in, and encrypt:
+#   cp group_vars/all/vault.example.yml group_vars/all/vault.yml
+#   (edit), then:  openssl rand -base64 24 > .vault-pass && chmod 600 .vault-pass
+#   ansible-vault encrypt group_vars/all/vault.yml
+# .vault-pass is never committed: copy it between machines by hand.
+
+# The access point's passphrase (8-63 characters; long and random).
+vault_ap_passphrase: "change me to something long"
+
+# The operator page's password hash:
+#   cd ../webapp && cargo run --release -p omnibot-web -- hash-password
+vault_operator_password_hash: "$argon2id$v=19$m=19456,t=2,p=1$..."
+
+# Each bot's chain key, 32 hex digits, from the master key that stays offline:
+#   cd ../../rocbotnet/protocol/roclink-rfc
+#   python3 tools/provision.py --new --net 4F 1 2 3        (once; store the master offline)
+# The same keys go into the firmware's include/secrets.h.
+vault_bot_keys:
+  1: "00000000000000000000000000000000"
+  2: "00000000000000000000000000000000"
+  3: "00000000000000000000000000000000"

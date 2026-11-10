@@ -1,0 +1,49 @@
+#!/usr/sbin/nft -f
+# {{ ansible_managed }}
+# The omnibot access point ({{ omnibot_ap_dev }}), ARCHITECTURE.md 7. Devices on
+# it may get an address (DHCP), resolve names (DNS), open the app (TCP 80),
+# and, bots only, talk to omnibot-cmd (UDP {{ omnibot_cmd_port }}). Nothing else:
+# no SSH, no operator page, no forwarding anywhere. Other TCP is reset at once
+# so phones' apps fail fast instead of hanging.
+#
+# Only this table is touched, so other nftables rules stay as they are; a drop
+# here wins over an accept elsewhere.
+table inet omnibot_ap
+delete table inet omnibot_ap
+
+table inet omnibot_ap {
+{% set macs = omnibot_bots | map(attribute='mac') | select('string') | select('match', '.+') | list %}
+{% if macs | length > 0 %}
+    set bots {
+        type ether_addr
+        elements = { {{ macs | join(', ') }} }
+    }
+
+{% endif %}
+    chain input {
+        type filter hook input priority filter - 10; policy accept;
+        iifname "{{ omnibot_ap_dev }}" jump from_ap
+    }
+
+    chain from_ap {
+        ct state established,related accept
+        udp dport 67 accept comment "DHCP"
+        udp dport 53 accept comment "DNS"
+        tcp dport 53 accept comment "DNS"
+        tcp dport 80 accept comment "omnibot-web"
+{% if macs | length > 0 %}
+        udp dport {{ omnibot_cmd_port }} ether saddr @bots accept comment "omnibot-cmd, the bots only"
+{% else %}
+        udp dport {{ omnibot_cmd_port }} accept comment "omnibot-cmd"
+{% endif %}
+        icmp type echo-request accept
+        meta l4proto tcp counter reject with tcp reset
+        counter drop
+    }
+
+    chain forward {
+        type filter hook forward priority filter - 10; policy accept;
+        iifname "{{ omnibot_ap_dev }}" counter drop comment "the AP reaches the Pi only"
+        oifname "{{ omnibot_ap_dev }}" counter drop
+    }
+}

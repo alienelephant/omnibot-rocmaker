@@ -1,0 +1,21 @@
+# {{ ansible_managed }}
+# DHCP and DNS for the omnibot access point only (ARCHITECTURE.md 3.2).
+interface={{ omnibot_ap_dev }}
+bind-interfaces
+except-interface=lo
+
+# DNS: every name is the Pi. Phones find the app by any name, and their
+# "is there internet?" checks reach omnibot-web, which says yes, so they keep
+# using this Wi-Fi instead of moving to mobile data.
+no-resolv
+no-hosts
+address=/#/{{ omnibot_ap_address }}
+
+# DHCP: the Pi is the router and the DNS server (it forwards nothing).
+dhcp-range={{ omnibot_ap_dhcp_range }},12h
+dhcp-option=option:router,{{ omnibot_ap_address }}
+dhcp-option=option:dns-server,{{ omnibot_ap_address }}
+dhcp-authoritative
+{% for b in omnibot_bots if b.mac | default('') | length > 0 %}
+dhcp-host={{ b.mac }},{{ omnibot_ap_address.rsplit('.', 1)[0] }}.{{ 10 + b.id }},omnibot{{ b.id }}
+{% endfor %}

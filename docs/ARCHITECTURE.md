@@ -204,16 +204,24 @@ Schemas `0x20` (DRIVE), `0x21` (STOP), `0x22` (STATUS). omnibot has its own net,
 
 ## 7. The Pi
 
-- **Raspberry Pi 3** with 64-bit Raspberry Pi OS Lite. It has 1 GB RAM and 2.4 GHz-only Wi-Fi.
-  - **Rust is cross-compiled on the Mac** (`cargo zigbuild --target aarch64-unknown-linux-gnu`) and Ansible copies the binaries over. Building on a Pi 3 is slow and can run out of memory.
-  - The onboard radio isn't used. The AP runs on a USB adapter (§3.1); 2.4 GHz is fine, since the bots are 2.4 GHz only anyway.
-- An Ansible role set modelled on `roclink-gateway`: `pi_base`, `omnibot_ap` (hostapd SAE with isolation, dnsmasq, nftables), `omnibot_cmd`, `omnibot_web`.
-- nftables rules for the client subnet:
-  - phones may reach TCP 80 on the Pi;
-  - bots may reach the roclink UDP port;
-  - client-to-client traffic is dropped;
-  - nothing is forwarded.
-- Bots get fixed DHCP leases by MAC, so the operator page can show "bot 1/2/3" consistently. Identity still comes from the roclink address and key, never from the IP or MAC.
+The Ansible is in `pi/` (`pi/README.md` is the runbook).
+
+- **Raspberry Pi 3** with 64-bit Raspberry Pi OS Lite (Bookworm or later). It has 1 GB RAM and 2.4 GHz-only Wi-Fi.
+  - **Rust is cross-compiled on the controlling machine** (`cargo build --target aarch64-unknown-linux-gnu`, with `aarch64-linux-gnu-gcc` for roclink's C files; cargo-zigbuild on macOS) and Ansible copies the binaries over. Building on a Pi 3 is slow and can run out of memory.
+  - roclink's AES comes from Rust's `aes` crate (roclink's `ROCLINK_CRYPTO_CUSTOM` hook), not OpenSSL. The binaries then need only glibc ≥ 2.34, which the playbook checks. The whole test suite also passes as aarch64 binaries under QEMU.
+  - The onboard radio isn't used for the AP; it stays free to be the Pi's own uplink. The AP runs on a USB adapter (§3.1), and 2.4 GHz is fine, since the bots are 2.4 GHz only anyway.
+- **Roles:**
+  - `pi_base`: OS checks, packages, key-only SSH, Avahi kept off the AP.
+  - `omnibot_ap`: hostapd with WPA3-SAE, PMF and `ap_isolate`; dnsmasq for DHCP and catch-all DNS; nftables; an optional stable name for the adapter.
+  - `omnibot`: build, the `botcmd`/`botweb` users, keys and configs, hardened systemd units, and checks.
+- **nftables on the AP interface** (its own table):
+  - DHCP, DNS and TCP 80 are open to all;
+  - the roclink UDP port is open to the bots, by MAC when MACs are configured;
+  - ping is allowed;
+  - other TCP is reset so phones fail fast, and everything else is dropped;
+  - nothing is forwarded. Client-to-client traffic never reaches IP: hostapd's `ap_isolate` stops it at the AP.
+- **Bots can get fixed DHCP leases by MAC** (`10.42.1.<10+id>`). Identity still comes from the roclink address and key, never from the IP or MAC.
+- **The operator page listens on the Pi's localhost** by default, reached through `ssh -L`. Neither SSH nor the operator page is reachable from the AP.
 
 ## 8. Repository
 

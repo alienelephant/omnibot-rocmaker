@@ -1,0 +1,47 @@
+# {{ ansible_managed }}
+[Unit]
+Description=omnibot command service (the bots' roclink gateway)
+After=network.target omnibot-ap-addr.service
+Wants=omnibot-ap-addr.service
+
+[Service]
+User=botcmd
+Group=omnibot
+ExecStart=/usr/local/bin/omnibot-cmd --config /etc/omnibot/cmd.toml
+Restart=always
+RestartSec=2
+
+# /run/omnibot (botcmd:omnibot 0750): only botweb, in group omnibot, reaches the socket.
+RuntimeDirectory=omnibot
+RuntimeDirectoryMode=0750
+# The peer records hold the bots' current keys.
+StateDirectory=omnibot
+StateDirectoryMode=0700
+UMask=0077
+
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

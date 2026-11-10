@@ -1,0 +1,49 @@
+# {{ ansible_managed }}
+# The omnibot access point (ARCHITECTURE.md 3.1).
+interface={{ omnibot_ap_dev }}
+driver=nl80211
+ctrl_interface=/var/run/hostapd
+ctrl_interface_group=0
+
+ssid={{ omnibot_ap_ssid }}
+country_code={{ omnibot_ap_country }}
+ieee80211d=1
+hw_mode=g
+channel={{ omnibot_ap_channel }}
+ieee80211n=1
+wmm_enabled=1
+auth_algs=1
+ignore_broadcast_ssid=0
+
+# Client isolation: phones and bots reach the Pi, never each other.
+ap_isolate=1
+
+{% if omnibot_ap_security == 'wpa3' %}
+# WPA3-Personal (SAE) only, with management frame protection required. Each
+# client gets its own keys: knowing the passphrase doesn't let one phone
+# decrypt another's traffic. sae_pwe=2 offers both hunting-and-pecking and
+# hash-to-element, for older and newer clients (the ESP32-S3 does both).
+wpa=2
+wpa_key_mgmt=SAE
+rsn_pairwise=CCMP
+ieee80211w=2
+sae_require_mfp=1
+sae_pwe=2
+sae_password={{ omnibot_ap_passphrase }}
+{% elif omnibot_ap_security == 'transition' %}
+# WPA3 transition mode: WPA3 (SAE) and WPA2 (PSK) clients. WPA2 clients can
+# be sniffed by anyone with the passphrase; use only for phones without WPA3.
+wpa=2
+wpa_key_mgmt=SAE WPA-PSK
+rsn_pairwise=CCMP
+ieee80211w=1
+sae_pwe=2
+sae_password={{ omnibot_ap_passphrase }}
+wpa_passphrase={{ omnibot_ap_passphrase }}
+{% else %}
+# WPA2-PSK: the bench only (anyone with the passphrase can decrypt everyone's traffic).
+wpa=2
+wpa_key_mgmt=WPA-PSK
+rsn_pairwise=CCMP
+wpa_passphrase={{ omnibot_ap_passphrase }}
+{% endif %}

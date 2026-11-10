@@ -1,0 +1,172 @@
+# omnibot-cmd and omnibot-web (ARCHITECTURE.md 4): built on this machine for
+# the Pi, run as two users with nothing in common but the socket directory.
+#
+#   botcmd  runs omnibot-cmd: reads the bot keys, owns the peer state, makes
+#           /run/omnibot/cmd.sock (group omnibot).
+#   botweb  runs omnibot-web: in group omnibot, so it can reach the socket;
+#           can't read the keys or the state.
+
+- name: Every bot has a key
+  ansible.builtin.assert:
+    that:
+      - omnibot_bot_keys[item.id] is defined
+      - omnibot_bot_keys[item.id] | regex_replace('[^0-9A-Fa-f]', '') | length == 32
+      - omnibot_bot_keys[item.id] | regex_replace('[^0-9A-Fa-f]', '') != '0' * 32
+    fail_msg: "vault_bot_keys[{{ item.id }}]: 32 hex digits from provision.py (not the example's zeros)"
+  loop: "{{ omnibot_bots }}"
+  loop_control:
+    label: "bot {{ item.id }}"
+  no_log: true
+
+- name: The operator password hash is set
+  ansible.builtin.assert:
+    that: omnibot_operator_password_hash is match('^\$argon2(id|i|d)\$v=') and '...' not in omnibot_operator_password_hash
+    fail_msg: "vault_operator_password_hash: run `cargo run --release -p omnibot-web -- hash-password` in webapp/"
+  no_log: true
+
+# ------------------------------------------------------------------- build
+
+- name: Build for the Pi (on this machine)
+  ansible.builtin.command:
+    cmd: cargo build --release --target {{ omnibot_rust_target }} -p omnibot-cmd -p omnibot-web
+    chdir: "{{ omnibot_webapp_dir }}"
+  delegate_to: localhost
+  become: false
+  run_once: true
+  register: build
+  changed_when: "'Compiling' in build.stderr"
+  when: omnibot_build
+  tags: [build]
+
+# ------------------------------------------------------------ users, dirs
+
+- name: Group omnibot (who may reach omnibot-cmd's socket)
+  ansible.builtin.group:
+    name: omnibot
+    system: true
+
+- name: User botcmd
+  ansible.builtin.user:
+    name: botcmd
+    system: true
+    shell: /usr/sbin/nologin
+    create_home: false
+
+- name: User botweb
+  ansible.builtin.user:
+    name: botweb
+    system: true
+    groups: [omnibot]
+    shell: /usr/sbin/nologin
+    create_home: false
+  register: botweb
+
+- name: Config directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: /etc/omnibot, owner: root, group: root, mode: "0755" }
+    - { path: /etc/omnibot/keys, owner: botcmd, group: botcmd, mode: "0700" }
+
+# -------------------------------------------------------------- binaries
+
+- name: Binaries
+  ansible.builtin.copy:
+    src: "{{ omnibot_webapp_dir }}/target/{{ omnibot_rust_target }}/release/{{ item }}"
+    dest: /usr/local/bin/{{ item }}
+    owner: root
+    group: root
+    mode: "0755"
+  loop: [omnibot-cmd, omnibot-web]
+  notify: Restart omnibot
+
+# ------------------------------------------------------------ keys, config
+
+- name: Bot keys (botcmd only)
+  ansible.builtin.copy:
+    dest: /etc/omnibot/keys/bot{{ item.id }}.key
+    content: "{{ omnibot_bot_keys[item.id] | regex_replace('[^0-9A-Fa-f]', '') | upper }}\n"
+    owner: botcmd
+    group: botcmd
+    mode: "0600"
+  loop: "{{ omnibot_bots }}"
+  loop_control:
+    label: "bot {{ item.id }}"
+  no_log: true
+  notify: Restart omnibot
+
+- name: omnibot-cmd config
+  ansible.builtin.template:
+    src: cmd.toml.j2
+    dest: /etc/omnibot/cmd.toml
+    owner: root
+    group: botcmd
+    mode: "0640"
+  notify: Restart omnibot
+
+- name: omnibot-web config (holds the operator password hash)
+  ansible.builtin.template:
+    src: web.toml.j2
+    dest: /etc/omnibot/web.toml
+    owner: root
+    group: botweb
+    mode: "0640"
+  no_log: true
+  notify: Restart omnibot
+
+# --------------------------------------------------------------- services
+
+- name: Services
+  ansible.builtin.template:
+    src: "{{ item }}.service.j2"
+    dest: /etc/systemd/system/{{ item }}.service
+    mode: "0644"
+  loop: [omnibot-cmd, omnibot-web]
+  notify: Restart omnibot
+
+- name: Enabled and running
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+    daemon_reload: true
+  loop: [omnibot-cmd, omnibot-web]
+
+- name: Apply changes now
+  ansible.builtin.meta: flush_handlers
+
+# ----------------------------------------------------------------- checks
+
+- name: omnibot-cmd's socket is there, for botweb only
+  ansible.builtin.stat:
+    path: /run/omnibot/cmd.sock
+  register: sock
+  retries: 10
+  delay: 1
+  until: sock.stat.exists
+  failed_when: not sock.stat.exists or sock.stat.gr_name != 'omnibot' or sock.stat.mode != '0660'
+
+- name: The app answers on the AP address (a phone's connectivity check)
+  ansible.builtin.uri:
+    url: "http://{{ omnibot_ap_address }}/generate_204"
+    status_code: 204
+  register: app_check
+  retries: 10
+  delay: 1
+  until: app_check.status == 204
+
+- name: The operator page wants the password
+  ansible.builtin.uri:
+    url: "http://{{ omnibot_operator_listen }}/"
+    status_code: 401
+
+- name: Where things are
+  ansible.builtin.debug:
+    msg:
+      - "Phones: join Wi-Fi '{{ omnibot_ap_ssid }}', open http://{{ omnibot_ap_address }}/ (any name works)"
+      - "Operator: ssh -L 8081:{{ omnibot_operator_listen }} {{ ansible_user }}@{{ ansible_host }}, then http://127.0.0.1:8081/"
+      - "Logs: journalctl -u omnibot-cmd -u omnibot-web -f"

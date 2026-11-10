@@ -1,0 +1,12 @@
+- name: Reload the AP firewall
+  ansible.builtin.systemd:
+    name: omnibot-ap-firewall
+    state: restarted
+    daemon_reload: true
+
+- name: Restart the AP
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: restarted
+    daemon_reload: true
+  loop: [omnibot-ap-addr, hostapd, dnsmasq]

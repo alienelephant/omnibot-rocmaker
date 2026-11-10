@@ -13,6 +13,8 @@ use std::fmt;
 use std::os::raw::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
+mod aes;
+
 pub const FRAME_MAX: usize = 255;
 pub const PAYLOAD_MAX: usize = 64;
 

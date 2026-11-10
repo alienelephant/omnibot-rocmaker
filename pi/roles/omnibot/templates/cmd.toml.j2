@@ -1,0 +1,14 @@
+# {{ ansible_managed }}
+udp_bind = "{{ omnibot_ap_address }}:{{ omnibot_cmd_port }}"
+socket = "/run/omnibot/cmd.sock"
+web_uid = {{ botweb.uid }}
+state_file = "/var/lib/omnibot/cmd.state"
+net = {{ omnibot_net }}
+gateway_addr = {{ omnibot_gateway_addr }}
+
+{% for b in omnibot_bots %}
+[[bot]]
+id = {{ b.id }}
+key_file = "/etc/omnibot/keys/bot{{ b.id }}.key"
+
+{% endfor %}
