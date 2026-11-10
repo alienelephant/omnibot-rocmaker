@@ -1,0 +1,28 @@
+#!/bin/sh
+# {{ ansible_managed }}
+# Checks the omnibot access point and says what's wrong. Run as root:
+#   sudo omnibot-ap-check          (--wait: give the services 3 s first)
+# Exit 0 and "ok" when the AP, its security, its address, DHCP and DNS are right.
+
+dev="{{ omnibot_ap_dev }}"
+addr="{{ omnibot_ap_address }}"
+fail() { echo "omnibot-ap-check: $*"; exit 1; }
+
+[ "$1" = "--wait" ] && sleep 3
+[ "$(id -u)" = 0 ] || fail "run it as root (sudo): ss needs root to see which process owns a port"
+
+info=$(/usr/sbin/iw dev "$dev" info 2>/dev/null) || fail "no interface $dev"
+echo "$info" | grep -q "type AP" || fail "$dev isn't an access point: see journalctl -u hostapd"
+echo "$info" | grep -q "ssid {{ omnibot_ap_ssid }}\$" || fail "$dev isn't broadcasting '{{ omnibot_ap_ssid }}': restart hostapd"
+ip -4 -br addr show "$dev" | grep -q " $addr/" || fail "$dev doesn't have $addr: systemctl restart omnibot-ap-addr"
+{% if omnibot_ap_security != 'wpa2' %}
+/usr/sbin/hostapd_cli -i "$dev" get_config 2>/dev/null | grep -q "key_mgmt=.*SAE" || fail "the AP isn't offering WPA3 (SAE): restart hostapd"
+{% endif %}
+
+udp=$(ss -ulpnH)
+echo "$udp" | grep ":67 " | grep -q dnsmasq || fail "dnsmasq isn't serving DHCP (still on an old config?): systemctl restart dnsmasq"
+echo "$udp" | grep " $addr:53 " | grep -q dnsmasq || fail "dnsmasq isn't answering DNS on $addr: systemctl restart dnsmasq"
+other=$(echo "$udp" | grep ":53 " | grep dnsmasq | grep -v " $addr:53 ")
+[ -z "$other" ] || fail "dnsmasq also answers DNS off the AP (it should only on $addr): $other"
+
+echo "omnibot-ap-check: ok ($dev, $addr, {{ omnibot_ap_security }})"

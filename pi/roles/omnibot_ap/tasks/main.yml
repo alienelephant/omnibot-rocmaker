@@ -199,15 +199,29 @@
 - name: Apply changes now
   ansible.builtin.meta: flush_handlers
 
-- name: Check the AP, its security and its address
-  ansible.builtin.shell: |
-    set -e
-    sleep 3
-    /usr/sbin/iw dev {{ omnibot_ap_dev }} info | grep -q "type AP"
-    /usr/sbin/iw dev {{ omnibot_ap_dev }} info | grep -q "ssid {{ omnibot_ap_ssid }}"
-    ip -4 -br addr show {{ omnibot_ap_dev }} | grep -q "{{ omnibot_ap_address }}"
-    {% if omnibot_ap_security != 'wpa2' %}
-    /usr/sbin/hostapd_cli -i {{ omnibot_ap_dev }} get_config | grep -q "key_mgmt=.*SAE"
-    {% endif %}
-    ss -ulpn | grep -q ":67 .*dnsmasq"
-  changed_when: false
+- name: AP check script (also yours to run: sudo omnibot-ap-check)
+  ansible.builtin.template:
+    src: omnibot-ap-check.j2
+    dest: /usr/local/sbin/omnibot-ap-check
+    mode: "0755"
+
+# A restart notified in an earlier run that then failed is lost: the config
+# is already in place, so nothing notifies it again, and a service keeps
+# running its old config. So if the check fails, restart the AP once and
+# check again.
+- name: Check the AP
+  block:
+    - name: Check the AP, its security, its address, DHCP and DNS
+      ansible.builtin.command: /usr/local/sbin/omnibot-ap-check --wait
+      changed_when: false
+  rescue:
+    - name: Restart the AP once (a restart lost to an earlier failed run?)
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        state: restarted
+        daemon_reload: true
+      loop: [omnibot-ap-addr, hostapd, dnsmasq]
+
+    - name: Check the AP again
+      ansible.builtin.command: /usr/local/sbin/omnibot-ap-check --wait
+      changed_when: false
