@@ -10,8 +10,8 @@
   ansible.builtin.assert:
     that:
       - omnibot_bot_keys[item.id] is defined
-      - omnibot_bot_keys[item.id] | regex_replace('[^0-9A-Fa-f]', '') | length == 32
-      - omnibot_bot_keys[item.id] | regex_replace('[^0-9A-Fa-f]', '') != '0' * 32
+      - omnibot_bot_keys[item.id] | regex_replace('0[xX]', '') | regex_replace('[^0-9A-Fa-f]', '') | length == 32
+      - omnibot_bot_keys[item.id] | regex_replace('0[xX]', '') | regex_replace('[^0-9A-Fa-f]', '') != '0' * 32
     fail_msg: "vault_bot_keys[{{ item.id }}]: 32 hex digits from provision.py (not the example's zeros)"
   loop: "{{ omnibot_bots }}"
   loop_control:
@@ -89,7 +89,7 @@
 - name: Bot keys (botcmd only)
   ansible.builtin.copy:
     dest: /etc/omnibot/keys/bot{{ item.id }}.key
-    content: "{{ omnibot_bot_keys[item.id] | regex_replace('[^0-9A-Fa-f]', '') | upper }}\n"
+    content: "{{ omnibot_bot_keys[item.id] | regex_replace('0[xX]', '') | regex_replace('[^0-9A-Fa-f]', '') | upper }}\n"
     owner: botcmd
     group: botcmd
     mode: "0600"

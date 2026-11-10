@@ -11,10 +11,12 @@ vault_ap_passphrase: "change me to something long"
 #   cd ../webapp && cargo run --release -p omnibot-web -- hash-password
 vault_operator_password_hash: "$argon2id$v=19$m=19456,t=2,p=1$..."
 
-# Each bot's chain key, 32 hex digits, from the master key that stays offline:
-#   cd ../../rocbotnet/protocol/roclink-rfc
-#   python3 tools/provision.py --new --net 4F 1 2 3        (once; store the master offline)
-# The same keys go into the firmware's include/secrets.h.
+# Each bot's chain key, 32 hex digits, from the master key that stays offline.
+# provision.py prints this whole block, ready to paste over the one below:
+#   python3 ../../rocbotnet/protocol/roclink-rfc/tools/provision.py --new --net 4F --format vault 1 2 3
+# (--new prints the master key to the terminal once: store it offline. Later:
+# --master HEX instead of --new prints the same keys again.)
+# The firmware gets the same keys: the same command with --format secrets.
 vault_bot_keys:
   1: "00000000000000000000000000000000"
   2: "00000000000000000000000000000000"

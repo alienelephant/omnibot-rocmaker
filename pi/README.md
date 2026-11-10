@@ -27,10 +27,9 @@ The services need no OpenSSL: roclink's AES comes from Rust, so the binaries dep
 1. **Inventory:** set the Pi's address and your SSH user and key in `inventory.ini`.
 2. **Keys:** make the network master key once, and keep it offline:
    ```
-   cd ../../rocbotnet/protocol/roclink-rfc
-   python3 tools/provision.py --new --net 4F 1 2 3
+   python3 ../../rocbotnet/protocol/roclink-rfc/tools/provision.py --new --net 4F --format vault 1 2 3
    ```
-   It prints a chain key for each bot. The same keys go into the firmware's `include/secrets.h` and into the vault below.
+   It prints the master key once, to the terminal; store it offline. Then it prints a `vault_bot_keys:` block, ready to paste into the vault below. For the firmware, run the same command with `--master <the master key>` instead of `--new` and `--format secrets`, and paste its output into `firmware/include/secrets.h`.
 3. **Operator password:**
    ```
    cd ../webapp && cargo run --release -p omnibot-web -- hash-password
