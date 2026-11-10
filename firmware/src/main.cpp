@@ -1,0 +1,131 @@
+// omnibot firmware: the networked build (docs/ARCHITECTURE.md sections 5-6).
+//
+//   control task (200 Hz, core 1, watchdog): nFAULT -> DriveController -> motors
+//   loop() (core 1): Wi-Fi + roclink (link.cpp) -> DRIVE/STOP into the controller,
+//                    STATUS out of it
+//
+// The two share the controller under a mutex. The motors depend only on the
+// control task: if the link stalls, commands stop, and the deadman timer stops
+// the bot; if the control task stalls, the task watchdog resets the chip, and
+// reset leaves the drivers asleep.
+#include <Arduino.h>
+#include <esp_task_wdt.h>
+
+#include "board_pins.h"
+#include "bot_config.h"
+#include "config.h"
+#include "drive_controller.h"
+#include "hal_motors.h"
+#include "link.h"
+#include "omni_messages.h"
+
+static constexpr uint32_t kTickMs = 5;          // 200 Hz
+static constexpr uint32_t kWatchdogMs = 1000;   // a stalled control task resets the chip
+
+static omni::DriveController *dc = nullptr;
+static SemaphoreHandle_t dc_lock = nullptr;
+
+struct Locked {
+    Locked() { xSemaphoreTake(dc_lock, portMAX_DELAY); }
+    ~Locked() { xSemaphoreGive(dc_lock); }
+};
+
+// ------------------------------------------------------------ link callbacks
+
+static void on_command(const omni::msg::Command &c) {
+    const uint32_t now = millis();
+    Locked l;
+    if (c.kind == omni::msg::Kind::Drive) dc->drive(c.twist, now);
+    else if (c.kind == omni::msg::Kind::Stop) dc->stop(now);
+}
+
+static void on_session(bool up) {
+    Locked l;
+    dc->set_authorized(up, millis());  // false stops the motors at once
+}
+
+static size_t build_status(int8_t rssi, uint8_t *out, size_t cap) {
+    const uint32_t now = millis();
+    omni::msg::Status s;
+    {
+        Locked l;
+        s.state = dc->state();
+        s.cmd_age_ms = dc->cmd_age_ms(now);
+        s.faults = dc->fault_recent(now) ? omni::msg::kFaultDriver : 0;
+        dc->duty_percent(s.duty);
+    }
+    s.rssi = rssi;
+    return omni::msg::encode_status(s, out, cap);
+}
+
+static bool is_active() {
+    Locked l;
+    const omni::State st = dc->state();
+    return st == omni::State::Driving || st == omni::State::Deadman;
+}
+
+// ------------------------------------------------------------- control task
+
+static void control_task(void *) {
+    esp_task_wdt_add(nullptr);
+    TickType_t last = xTaskGetTickCount();
+    for (;;) {
+        vTaskDelayUntil(&last, pdMS_TO_TICKS(kTickMs));
+        const uint32_t now = millis();
+        const bool fault = hal::motors_fault();
+        omni::Outputs out;
+        {
+            Locked l;
+            dc->tick(now, fault, &out);
+        }
+        hal::motors_apply(out);
+        esp_task_wdt_reset();
+    }
+}
+
+static void start_watchdog() {
+    esp_task_wdt_config_t cfg = {};
+    cfg.timeout_ms = kWatchdogMs;
+    cfg.idle_core_mask = 0;  // only the tasks that subscribe
+    cfg.trigger_panic = true;
+    if (esp_task_wdt_reconfigure(&cfg) != ESP_OK) esp_task_wdt_init(&cfg);
+}
+
+// --------------------------------------------------------------------- main
+
+void setup() {
+    hal::motors_begin();  // first: drivers asleep, inputs low
+    pinMode(pins::kLed, OUTPUT);
+    digitalWrite(pins::kLed, HIGH);  // off (active low)
+    Serial.begin(115200);
+
+    dc_lock = xSemaphoreCreateMutex();
+    static omni::DriveController controller(bot_config());  // starts unauthorized: no session
+    dc = &controller;
+
+    start_watchdog();
+    xTaskCreatePinnedToCore(control_task, "drive", 4096, nullptr, 5, nullptr, 1);
+
+    const botlink::Callbacks cbs = {on_command, on_session, build_status, is_active};
+    if (!botlink::begin(cbs)) {
+        // No security, no session: the controller never authorizes the motors.
+        for (;;) {
+            digitalWrite(pins::kLed, !digitalRead(pins::kLed));
+            delay(100);
+        }
+    }
+}
+
+void loop() {
+    botlink::loop();
+
+    // The user LED: off = no Wi-Fi, blinking = joining, on = session.
+    const uint32_t now = millis();
+    bool on;
+    if (botlink::in_session()) on = true;
+    else if (botlink::wifi_up()) on = (now / 250) % 2;
+    else on = false;
+    digitalWrite(pins::kLed, on ? LOW : HIGH);
+
+    vTaskDelay(1);  // yield; frames wait at most a tick
+}

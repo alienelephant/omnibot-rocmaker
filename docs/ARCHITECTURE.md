@@ -137,7 +137,7 @@ The landscape layout is designed for two thumbs:
 
 ### 5.1 Roles
 
-- `omnibot-cmd` is a **roclink gateway** on UDP (port **OPEN**, 3333 as in the scavenger hunt, on its own net id). It also does the hub's §9.1 duties, because it is the only gateway: a per-bot downlink `seq` that is persisted and starts at a random value, plus replay state.
+- `omnibot-cmd` is a **roclink gateway**, address `0xFF01`, on UDP port **3335** at `10.42.1.1`, on omnibot's own roclink net **`0x4F`**. The bots are nodes `0x0001`–`0x0003` (the bot number) and join `0xFF01` directly, not "any gateway". The Pi's AP subnet is `10.42.1.0/24`, so it can't be confused with the scavenger hunt's `roclink-nodes` (`10.42.0.0/24`). It also does the hub's §9.1 duties, because it is the only gateway: a per-bot downlink `seq` that is persisted and starts at a random value, plus replay state.
 - It links the roclink C library through FFI (the `cc` crate, compiling `roclink-rfc/src/*.c`). The protocol code isn't rewritten in Rust; Rust only wraps it.
 - Each bot is an **always-listening** node in **session mode** (§10.8). It joins at boot, and the motors stay disabled until the join succeeds.
 - Keys: each bot is provisioned with its chain key by `roclink-rfc/tools/provision.py`. The Pi holds the bots' **enrolled peer records**, not the master key; the master stays offline on the bench Mac. A stolen bot exposes only its own key; a stolen Pi exposes the bots enrolled on it.
@@ -145,7 +145,7 @@ The landscape layout is designed for two thumbs:
 ### 5.2 Work needed in roclink-rfc
 
 - **Implement session mode** (§10.8: JOIN_REQ/JOIN_ACK, session key derivation, session counters, lifetime and re-join) in `roclink_secure.c`, with test vectors. It's specified but not built yet.
-- Check that always-listening downlink binding (§10.6) is implemented, and that it works at 30 Hz (§5.3).
+- Done in roclink 0.4 (rocbotnet branch `roclink-session-mode`). The firmware refuses to build against an older roclink.
 
 ### 5.3 Traffic and timing
 
@@ -153,16 +153,20 @@ The landscape layout is designed for two thumbs:
 |---|---|---|---|
 | DRIVE | cmd → bot | the browser's rate, at most 50 Hz | none: never acknowledged or retransmitted (a stale drive frame is worse than a lost one) |
 | STOP | cmd → bot | on lease end, operator stop, or shutdown | `ACK_REQ`, retried until acknowledged or 1 s |
-| STATUS | bot → cmd | 10 Hz while driving, 1 Hz when idle | none |
-| PING | bot → cmd | when no ACK_REQ has been answered for 2 s | `ACK_REQ`, used to detect a lost session (node rule 8) |
+| STATUS | bot → cmd | 5 Hz while moving, 1 Hz when idle, and at once after a join | none, except a liveness probe: `ACK_REQ` on the next STATUS when no gateway frame arrived for 1 s |
 
-STATUS also serves as the heartbeat and refreshes the downlink **binding**. Each DRIVE frame is bound to the bot's latest STATUS `fcnt`. A DRIVE frame in flight when a new STATUS goes out fails verification and is dropped. At 10 Hz STATUS with a few milliseconds of flight time, that loses about 1 frame in 30–60, which the deadman tolerates. If testing shows it matters, the alternative is a spec change that also accepts a binding to the previous uplink.
+STATUS also serves as the heartbeat and refreshes the downlink **binding**. Each DRIVE frame is bound to the bot's latest STATUS `fcnt`. A DRIVE frame sealed against the previous STATUS, still in flight when the bot sends a new one, fails verification and is dropped. The loss is roughly the round-trip time divided by the STATUS interval: at 5 Hz and 5–20 ms round trips, about 2–10% of DRIVE frames. The deadman timer tolerates that easily, since it needs one valid frame in 250 ms. That's why STATUS runs at 5 Hz, not 10. If bench tests show it matters, the alternative is a roclink spec change that also accepts a binding to the previous uplink.
+
+**Session liveness and joining** (`omni::LinkPolicy`, `lib/omnibot_core`, host-tested):
+- **Liveness:** any gateway frame that authenticates under the session proves the gateway still has it. After 1 s with none, the next STATUS asks for an ACK. After 3.5 s with none, the session is declared gone: the motors are de-authorized and the bot joins again. While driving, DRIVE frames at 30 Hz keep it alive without probes.
+- **Joining:** send a JOIN_REQ, resend the same bytes once after 300 ms, then back off 1 s, doubling up to 8 s, before a new JOIN_REQ. The cap is short so a bot is back within seconds of a Pi restart. A session is re-joined at 90% of `lifetime_s`.
+- **Key ratchet once per session** (roclink SECURITY.md R5, clockless): the bot stores the epoch of its last successful join. If it joins again in that epoch, it moves to the next epoch first.
 
 **Latency budget** (target: under 50 ms from touch to wheel): about 5–20 ms phone → Pi (phone power save) + under 1 ms Unix socket + 2–5 ms Pi → bot. The firmware must call `esp_wifi_set_ps(WIFI_PS_NONE)`: by default the ESP32 adds 100 ms or more.
 
 ### 5.4 Application schemas
 
-New schema numbers in the roclink application range (**OPEN:** pick numbers that don't collide with scavhunt's). The payloads are fixed length: a wrong length means the frame is dropped.
+Schemas `0x20` (DRIVE), `0x21` (STOP), `0x22` (STATUS). omnibot has its own net, so they can't collide with the scavenger hunt's. The payloads are fixed length: a wrong length means the frame is dropped.
 
 - **DRIVE (down, 4 B):** `vx:i8 vy:i8 w:i8 flags:u8`. Bit 0 of `flags` is estop; the other bits must be 0.
 - **STOP (down, 1 B):** `reason:u8` (lease end, operator, shutdown).
@@ -226,5 +230,5 @@ Decided: one-time server codes; throttle + direction + rotate; Pi 3; no encoders
 Still open, none of it blocking the start:
 1. Maximum drive time per lease (default 10 min).
 2. The firmware pin map, and whether the modules pull `EEP` (nSLEEP) high on the board (§6.1).
-3. The roclink net id, UDP port and application schema numbers: pick values that don't collide with the scavenger hunt.
+3. ~~The roclink net id, UDP port and schema numbers~~: net `0x4F`, port 3335, schemas `0x20`–`0x22` (§5.1, §5.4).
 4. Whether `omnibot-cmd` enforces lease ids as a second check (§4). Recommended: yes.
