@@ -199,7 +199,7 @@
 - name: Apply changes now
   ansible.builtin.meta: flush_handlers
 
-- name: AP check script (also yours to run: sudo omnibot-ap-check)
+- name: AP check script (also yours to run, with sudo omnibot-ap-check)
   ansible.builtin.template:
     src: omnibot-ap-check.j2
     dest: /usr/local/sbin/omnibot-ap-check
