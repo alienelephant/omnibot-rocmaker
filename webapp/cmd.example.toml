@@ -1,0 +1,26 @@
+# /etc/omnibot/cmd.toml: omnibot-cmd's configuration (docs/ARCHITECTURE.md 4-5).
+# Owned by root, readable by botcmd. The keys are in separate files.
+
+udp_bind = "10.42.1.1:3335"          # the Pi's address on the bots' AP; the bots send here
+socket = "/run/omnibot/cmd.sock"     # systemd RuntimeDirectory=omnibot (0750 botcmd:omnibot)
+web_uid = 990                        # the botweb user's uid: the only one that may connect
+state_file = "/var/lib/omnibot/cmd.state"   # StateDirectory=omnibot; holds keys: 0600
+
+# net = 0x4F                         # omnibot's roclink net
+# gateway_addr = 0xFF01              # this gateway's roclink address
+# session_lifetime_s = 86400
+# heartbeat_s = 10
+
+# One per bot. The key is the bot's chain key from provision.py (32 hex digits),
+# in a file owned by botcmd, mode 0600 (omnibot-cmd refuses anything looser).
+[[bot]]
+id = 1
+key_file = "/etc/omnibot/keys/bot1.key"
+
+[[bot]]
+id = 2
+key_file = "/etc/omnibot/keys/bot2.key"
+
+[[bot]]
+id = 3
+key_file = "/etc/omnibot/keys/bot3.key"

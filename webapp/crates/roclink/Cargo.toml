@@ -1,0 +1,11 @@
+[package]
+name = "roclink"
+version = "0.1.0"
+description = "roclink session-mode gateway and node, through a narrow C shim over roclink-rfc"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+links = "roclink"
+
+[build-dependencies]
+cc = "1"

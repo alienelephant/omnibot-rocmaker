@@ -1,0 +1,14 @@
+# omnibot's Pi side (docs/ARCHITECTURE.md): the command service (omnibot-cmd),
+# the shared message formats (omnibot-proto), and roclink through a narrow C
+# shim (roclink). The web app (omnibot-web) joins later.
+[workspace]
+resolver = "2"
+members = ["crates/roclink", "crates/omnibot-proto", "crates/omnibot-cmd"]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+publish = false
+
+[profile.release]
+panic = "abort"   # a panic must never unwind through the C shim; systemd restarts the service

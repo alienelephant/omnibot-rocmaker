@@ -1,0 +1,21 @@
+[package]
+name = "omnibot-cmd"
+version = "0.1.0"
+description = "omnibot's command service: the roclink gateway the bots join, and the only way to send them commands"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+roclink = { path = "../roclink" }
+omnibot-proto = { path = "../omnibot-proto" }
+tokio = { version = "1", features = ["rt", "net", "time", "macros", "sync", "signal", "io-util"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+log = "0.4"
+env_logger = "0.11"
+getrandom = "0.2"
+anyhow = "1"
+
+[dev-dependencies]
+tempfile = "3"

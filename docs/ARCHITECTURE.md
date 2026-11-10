@@ -120,7 +120,7 @@ The landscape layout is designed for two thumbs:
 - Two system users: `botweb` runs `omnibot-web`, `botcmd` runs `omnibot-cmd`. Both run as hardened systemd units (`NoNewPrivileges`, `ProtectSystem=strict`, `PrivateTmp`, no capabilities). `omnibot-web` gets `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`. Only `omnibot-cmd` can read the bot keys.
 - The socket is `/run/omnibot/cmd.sock`, in a directory with mode `0750 botcmd:omnibot`. `botweb` is the only member of the `omnibot` group.
 - `omnibot-cmd` checks `SO_PEERCRED` on every connection and accepts only `botweb`'s uid.
-- **Messages are fixed-size binary**, using the `SOCK_SEQPACKET` framing, with nothing parsed as text:
+- **Messages are fixed-size binary** on a stream socket, with nothing parsed as text. Web → cmd messages are always 8 bytes. A cmd → web message's type byte fixes its length. The first malformed message closes the connection, and a closed connection STOPs every bot.
 
 | Direction | Message | Layout |
 |---|---|---|
