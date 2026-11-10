@@ -1,0 +1,8 @@
+{
+  "name": "omnibot_core",
+  "version": "0.1.0",
+  "description": "omnibot's portable drive core: kiwi mixing, limits, deadman timer, messages. No platform dependencies.",
+  "frameworks": "*",
+  "platforms": "*",
+  "build": { "flags": ["-std=gnu++17 -Wall"] }
+}

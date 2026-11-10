@@ -1,0 +1,230 @@
+# omnibot architecture
+
+Status: draft. Open questions are marked **OPEN** and collected in §9.
+
+## 1. Constraints
+
+- No internet, ever, at the venue. So no public CA, no NTP, no CDN.
+- We run the access point, on a Raspberry Pi that also hosts the web app and the command service.
+- Users are on their own phones and tablets (iOS and Android). We can't install anything on them.
+- A user may drive a bot only after entering a per-bot code.
+- The bot link uses roclink (`../rocbotnet/protocol/roclink-rfc`), in session mode.
+- Low latency matters more than delivery: only the newest stick position counts.
+
+## 2. Overview
+
+```
+ phone / tablet          Raspberry Pi (AP + services)                       robot (XIAO ESP32-S3)
+ ┌────────────┐  Wi-Fi   ┌──────────────┐  Unix socket  ┌───────────────┐   Wi-Fi    ┌──────────────┐
+ │ browser    │  WPA3    │ omnibot-web  │  fixed binary │ omnibot-cmd   │  UDP,      │ firmware     │
+ │ joystick UI├─────────►│ (Rust, axum) ├──────────────►│ (Rust + the   ├───────────►│ roclink node │
+ │            │◄─────────┤ user botweb  │◄──────────────┤ roclink C lib)│◄───────────┤ always-listen│
+ └────────────┘ HTTP +   └──────────────┘  SO_PEERCRED  │ user botcmd   │  roclink   └──────────────┘
+               WebSocket                                └───────────────┘  session,
+                                                                            AES-128-CCM
+```
+
+| Link | Protects against | How |
+|---|---|---|
+| 1. browser ↔ web | sniffing, injection by outsiders and other users | WPA3-SAE, AP client isolation, one-time join codes, session leases |
+| 2. web ↔ cmd | other processes on the Pi, a compromised web app | Unix socket, file permissions, peer uid check, fixed 8-byte messages, clamping again |
+| 3. cmd ↔ robot | everything on the air, even on an open network | roclink: per-bot keys, sessions, counters, replay refusal, freshness binding |
+| robot itself | everything above failing | message allow-list, speed cap, ramp limit, deadman stop |
+
+**Worst case** with links 1 and 2 fully compromised: someone drives a bot within its speed cap until its deadman stops it. They can't reflash it, can't make it exceed its limits, and can't reach other bots without their keys.
+
+## 3. Link 1: browser ↔ web app
+
+### 3.1 Why no TLS, and what replaces it
+
+With no internet there's no public certificate. A private CA would have to be installed and trusted on every guest's phone, and a self-signed certificate teaches users to click through warnings. So the page is served over plain HTTP, and **the Wi-Fi does the work**:
+
+- **WPA3-SAE** (`wpa_key_mgmt=SAE`, `ieee80211w=2`). Each client gets its own keys, so knowing the passphrase doesn't let you decrypt another phone's traffic, unlike WPA2-PSK.
+- **Client isolation** (`ap_isolate=1`, plus an nftables drop between client addresses). Phones can reach the Pi, not each other, so there's no ARP spoofing or MITM between users.
+- **Residual risk:** anyone with the passphrase could run an evil-twin AP. That's accepted: §6 bounds the damage.
+
+Android 10+ and iOS 13+ support WPA3. If an older phone has to be supported, WPA3 transition mode (WPA2 + WPA3) is the fallback, and it reopens passive sniffing for WPA2 clients.
+
+**WPA3 protects only the phone → Pi leg.** The bot link's security comes entirely from roclink (§5), which is designed for open or untrusted carriers. The ESP32-S3 does support WPA3-SAE as a station (ESP-IDF, and the Arduino core, which has SAE enabled), so by default the bots join the same WPA3 SSID. If a bot has trouble with SAE, it can use a separate hidden WPA2 (or open) SSID instead without weakening anything.
+
+**Hardware:** the Pi's built-in brcmfmac radio is unreliable in AP mode beyond WPA2-PSK (see `roclink-gateway/roles/node_ap`). Use a USB adapter with an in-kernel mac80211 driver (mt76: MT7612U or MT7921AU), where hostapd handles SAE itself. **To verify on the bench.**
+
+### 3.2 Phones on a network without internet
+
+Phones that see "no internet" may send traffic over cellular, or offer to disconnect. The Pi runs dnsmasq so every name resolves to the Pi, and the web app answers the OS connectivity checks:
+- Apple: `/hotspot-detect.html` returns the `Success` page;
+- Android: `/generate_204` returns 204.
+
+Android also probes over HTTPS, which can't succeed, so it may report "limited connectivity". **To test on real devices.** The fallback is telling users to keep the connection, or to turn off mobile data.
+
+Users join with two QR codes on a sign: a `WIFI:T:SAE;S:…;P:…;;` code, then `http://drive.bot/`.
+
+### 3.3 Joining a bot
+
+1. The landing page lists the bots the command service reports online, and whether each is free.
+2. The user picks a bot and enters its 6-digit code.
+3. The web app verifies the code and **consumes it**, so it can't be used twice. It then creates a session (a random 256-bit cookie: `HttpOnly`, `SameSite=Strict`, `Path=/`) and a **lease** on that bot.
+4. The lease belongs to one session. It ends when the user leaves, after **OPEN** N seconds of no input, after a maximum drive time, or when the operator ends it. Ending a lease sends STOP.
+5. Brute force: 5 wrong codes per bot per minute locks that bot's code entry for a minute. There's a global limit too. A 6-digit code with that lockout gives about a 1-in-200,000 chance per minute.
+
+**Code source (decided): one-time codes generated by the web app.** The operator page shows each bot's current code. A code is 6 digits from the OS random generator. It's replaced as soon as it's used, when the lease it opened ends, or after 10 minutes unused. The operator can also regenerate one. No clock is involved: the Pi 3 has no RTC and no NTP, so TOTP wasn't an option. Codes and sessions live in RAM only, so restarting `omnibot-web` ends every lease and makes new codes.
+
+### 3.4 The WebSocket
+
+- `GET /ws/drive`, upgraded only with a valid session cookie that holds a lease, and an `Origin` that matches the server. No CORS headers anywhere.
+- **Up (browser → server), binary, 3 bytes:** `vx:i8 vy:i8 w:i8`, each in −100..100. Sent about every 33 ms (30 Hz) while the stick is held. One zero frame is sent on release, then nothing. Any other length or a text frame closes the socket.
+- **Down (server → browser), binary:** bot status (§5.4) at up to 10 Hz, and the lease state.
+- The server clamps, drops anything above 50 Hz per session, and sets `TCP_NODELAY`.
+- The UI maps its controls to (vx, vy, w), so changing the control scheme never touches the server, the protocol or the firmware.
+
+### 3.5 Controls (decided: throttle + direction + rotate)
+
+The landscape layout is designed for two thumbs:
+
+```
+ ┌──────────────────────────────────────────────┐
+ │  [bot 2 ● connected]   status line   [STOP]  │
+ │                                              │
+ │     ╭─────╮                       ▲          │
+ │    ╱   ↑   ╲  direction dial      █ throttle │
+ │   │  ←  ●  → │ (left thumb)   ◄───█───► rotate
+ │    ╲   ↓   ╱                      █ (right   │
+ │     ╰─────╯                       ▼  thumb)  │
+ └──────────────────────────────────────────────┘
+```
+
+- **Direction dial (left thumb):** only the angle θ counts, measured from the bot's front. It stays where it was left. A tap in the centre resets it to forward.
+- **Throttle + rotate pad (right thumb):**
+  - up and down sets throttle `t` (0..100; down past centre reverses, `t` < 0);
+  - left and right sets rotate `r` (−100..100).
+  - It **springs back to zero when released**, so lifting your thumb stops the bot.
+- **Mapping:** `vx = t·sin θ`, `vy = t·cos θ`, `w = r`. Car-style driving is the special case θ = 0: throttle drives forward and back, rotate steers.
+- A big STOP button sends STOP and releases nothing. The lease stays, so the user can carry on.
+- Touches are tracked by pointer id with Pointer Events, which handle multi-touch on iOS and Android. `touch-action: none` on the controls, and no zoom.
+- Lost focus, a hidden tab or a lost WebSocket sends a zero frame if it can, and the bot's deadman timer covers the rest.
+
+### 3.6 Lease policy (3 bots, 3 drivers)
+
+- One driver per bot, and one bot per session.
+- Idle timeout: 60 s with no input. Maximum drive time: **OPEN**, the operator's choice (default 10 min, 0 = no limit).
+- When a lease ends, the bot stops, its code is replaced and the bot shows as free again.
+
+### 3.7 Hardening
+
+- All assets are served from the Pi with a strict CSP (`default-src 'self'`), with no inline script and no third-party code.
+- Code entry is a plain form POST protected by `SameSite=Strict` and an `Origin` check.
+- **Operator page:** it lists bots, shows codes, ends leases and stops all bots. It's served on a **separate listener bound to the Pi's Ethernet port** (or to localhost, reached over an SSH tunnel), with its own password. Never on the user Wi-Fi.
+
+## 4. Link 2: web app ↔ command service
+
+- Two system users: `botweb` runs `omnibot-web`, `botcmd` runs `omnibot-cmd`. Both run as hardened systemd units (`NoNewPrivileges`, `ProtectSystem=strict`, `PrivateTmp`, no capabilities). `omnibot-web` gets `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`. Only `omnibot-cmd` can read the bot keys.
+- The socket is `/run/omnibot/cmd.sock`, in a directory with mode `0750 botcmd:omnibot`. `botweb` is the only member of the `omnibot` group.
+- `omnibot-cmd` checks `SO_PEERCRED` on every connection and accepts only `botweb`'s uid.
+- **Messages are fixed-size binary**, using the `SOCK_SEQPACKET` framing, with nothing parsed as text:
+
+| Direction | Message | Layout |
+|---|---|---|
+| web → cmd | DRIVE | `type=1:u8 bot:u8 vx:i8 vy:i8 w:i8 pad:u8[3]` |
+| web → cmd | STOP | `type=2:u8 bot:u8 pad:u8[6]` |
+| web → cmd | STOP_ALL | `type=3:u8 pad:u8[7]` |
+| cmd → web | STATUS | `type=0x81:u8 bot:u8` + the bot status (§5.4) |
+| cmd → web | ONLINE / OFFLINE | `type=0x82/0x83:u8 bot:u8` |
+
+- `omnibot-cmd` checks it knows the bot, clamps to ±100 again, and rate-limits per bot. It has **no other message types**. The web app can't send a raw frame, choose a schema or touch keys.
+- **OPEN:** whether `omnibot-cmd` also enforces that only one driver per bot is sending, as a second check on the web app's lease. Cheap to add: the web app tags each DRIVE with a lease id.
+
+## 5. Link 3: command service ↔ robot (roclink)
+
+### 5.1 Roles
+
+- `omnibot-cmd` is a **roclink gateway** on UDP (port **OPEN**, 3333 as in the scavenger hunt, on its own net id). It also does the hub's §9.1 duties, because it is the only gateway: a per-bot downlink `seq` that is persisted and starts at a random value, plus replay state.
+- It links the roclink C library through FFI (the `cc` crate, compiling `roclink-rfc/src/*.c`). The protocol code isn't rewritten in Rust; Rust only wraps it.
+- Each bot is an **always-listening** node in **session mode** (§10.8). It joins at boot, and the motors stay disabled until the join succeeds.
+- Keys: each bot is provisioned with its chain key by `roclink-rfc/tools/provision.py`. The Pi holds the bots' **enrolled peer records**, not the master key; the master stays offline on the bench Mac. A stolen bot exposes only its own key; a stolen Pi exposes the bots enrolled on it.
+
+### 5.2 Work needed in roclink-rfc
+
+- **Implement session mode** (§10.8: JOIN_REQ/JOIN_ACK, session key derivation, session counters, lifetime and re-join) in `roclink_secure.c`, with test vectors. It's specified but not built yet.
+- Check that always-listening downlink binding (§10.6) is implemented, and that it works at 30 Hz (§5.3).
+
+### 5.3 Traffic and timing
+
+| Frame | Direction | Rate | Flags |
+|---|---|---|---|
+| DRIVE | cmd → bot | the browser's rate, at most 50 Hz | none: never acknowledged or retransmitted (a stale drive frame is worse than a lost one) |
+| STOP | cmd → bot | on lease end, operator stop, or shutdown | `ACK_REQ`, retried until acknowledged or 1 s |
+| STATUS | bot → cmd | 10 Hz while driving, 1 Hz when idle | none |
+| PING | bot → cmd | when no ACK_REQ has been answered for 2 s | `ACK_REQ`, used to detect a lost session (node rule 8) |
+
+STATUS also serves as the heartbeat and refreshes the downlink **binding**. Each DRIVE frame is bound to the bot's latest STATUS `fcnt`. A DRIVE frame in flight when a new STATUS goes out fails verification and is dropped. At 10 Hz STATUS with a few milliseconds of flight time, that loses about 1 frame in 30–60, which the deadman tolerates. If testing shows it matters, the alternative is a spec change that also accepts a binding to the previous uplink.
+
+**Latency budget** (target: under 50 ms from touch to wheel): about 5–20 ms phone → Pi (phone power save) + under 1 ms Unix socket + 2–5 ms Pi → bot. The firmware must call `esp_wifi_set_ps(WIFI_PS_NONE)`: by default the ESP32 adds 100 ms or more.
+
+### 5.4 Application schemas
+
+New schema numbers in the roclink application range (**OPEN:** pick numbers that don't collide with scavhunt's). The payloads are fixed length: a wrong length means the frame is dropped.
+
+- **DRIVE (down, 4 B):** `vx:i8 vy:i8 w:i8 flags:u8`. Bit 0 of `flags` is estop; the other bits must be 0.
+- **STOP (down, 1 B):** `reason:u8` (lease end, operator, shutdown).
+- **STATUS (up, 8 B):** `version:u8 state:u8 rssi:i8 cmd_age_ms:u8 faults:u8 duty[3]:i8`. A wrong `version` or length means the frame is dropped; a later layout gets a new version.
+  - `duty` is what each motor is *actually* driven at, after the cap, ramp and normalization. That's the honest "motor reading" without encoders or current sensing, and it shows the driver when firmware limits are holding the bot back.
+  - `state`: booting, joining, idle, driving, deadman, fault.
+  - `faults`: bit 0 = a DRV8833 reports a fault (the shared `ULT` line, §6.1). Other bits are reserved and 0.
+
+## 6. Firmware safety (the last line of defence)
+
+- **Allow-list:** only DRIVE, STOP and roclink control frames are acted on. Any other schema, length or unauthenticated frame is dropped, before the payload is parsed.
+- **Motors off by default:** DRV8833 `nSLEEP` is held low at boot, until the session is joined, and on any fault. `nFAULT` is read and reported.
+- **Deadman timer:** if no valid DRIVE arrives for 250 ms, the bot ramps to zero. If none arrives for 1 s, it puts the drivers to sleep. A FreeRTOS task enforces this, independent of the network task, with the task watchdog enabled.
+- **Limits applied in firmware**, whatever arrives: a configured speed cap (`MAX_DUTY`), an acceleration ramp, and normalization so no wheel exceeds 100%.
+- **Kinematics:** a kiwi drive, with wheels at 0°, 120° and 240°: `wheel_i = −sin(θ_i)·vx + cos(θ_i)·vy + R·w`, scaled to the largest wheel speed.
+- **No unsigned OTA.** Firmware is updated over USB only. If OTA is wanted later, images must be signed with a key the Pi doesn't hold.
+- **Portable core:** kinematics, limits, deadman logic and message decoding are plain C++ with no Arduino or ESP-IDF calls, unit-tested on the host. Only `hal_*.cpp` touches GPIO, LEDC PWM (20 kHz) and Wi-Fi.
+
+### 6.1 Hardware notes
+
+- **No encoders and no known current sensing.** Cheap DRV8833 breakout boards usually tie the `AISEN`/`BISEN` pins straight to GND. Check the module: if those pins are broken out, you can add sense resistors later. Until then, all speed control is open loop, so wheel speeds differ between motors and drift over a run. A per-motor trim (`TRIM[3]`, set on the bench and stored in flash) corrects straight-line drift.
+- **DRV8833 module pins.** The common breakout's silkscreen cuts off the first letters: **`ULT` is nFAULT** and **`EEP` is nSLEEP**.
+  - `ULT` (nFAULT) is open-drain and active low. It's pulled low on overcurrent, overtemperature or undervoltage. Wire both modules' `ULT` pins together to one GPIO with the internal pull-up (a wired-OR), and read it as "some driver faulted".
+  - `EEP` (nSLEEP): many of these modules pull it high on the board, so **the motors are enabled at power-up unless the firmware acts**. Wire both modules' `EEP` to one GPIO, and drive it low as the firmware's first act. To be safe even before the firmware runs, add a 10 kΩ pull-down if the module's pull-up allows it; check on the bench.
+- **Pin budget on the XIAO ESP32-S3: 8 of its 11 GPIOs.**
+
+  | Signal | Board 1 | Board 2 | GPIOs |
+  |---|---|---|---|
+  | Motor inputs | AIN1/AIN2 (motor 0), BIN1/BIN2 (motor 1) | AIN1/AIN2 (motor 2); BIN1/BIN2 unconnected (internal pull-downs) or tied to GND | 6 |
+  | `EEP` (nSLEEP) | tied together | | 1 |
+  | `ULT` (nFAULT) | tied together (open-drain wired-OR) | | 1 |
+
+  Keep the motor inputs off the strapping pin GPIO3 (D2), so they stay low through boot; it's fine for `EEP` or `ULT`. The pin map lives in one header (`board_pins.h`), set once the wiring is fixed.
+
+## 7. The Pi
+
+- **Raspberry Pi 3** with 64-bit Raspberry Pi OS Lite. It has 1 GB RAM and 2.4 GHz-only Wi-Fi.
+  - **Rust is cross-compiled on the Mac** (`cargo zigbuild --target aarch64-unknown-linux-gnu`) and Ansible copies the binaries over. Building on a Pi 3 is slow and can run out of memory.
+  - The onboard radio isn't used. The AP runs on a USB adapter (§3.1); 2.4 GHz is fine, since the bots are 2.4 GHz only anyway.
+- An Ansible role set modelled on `roclink-gateway`: `pi_base`, `omnibot_ap` (hostapd SAE with isolation, dnsmasq, nftables), `omnibot_cmd`, `omnibot_web`.
+- nftables rules for the client subnet:
+  - phones may reach TCP 80 on the Pi;
+  - bots may reach the roclink UDP port;
+  - client-to-client traffic is dropped;
+  - nothing is forwarded.
+- Bots get fixed DHCP leases by MAC, so the operator page can show "bot 1/2/3" consistently. Identity still comes from the roclink address and key, never from the IP or MAC.
+
+## 8. Repository
+
+`omnibot-rocmaker` stays its own repository. It expects rocbotnet checked out next to it (`../rocbotnet`), the same relative-path convention rocbotnet uses internally.
+
+- `firmware/`: PlatformIO, with `lib_deps = symlink://../../rocbotnet/protocol/roclink-rfc`.
+- `webapp/`: a Cargo workspace with `omnibot-web`, `omnibot-cmd` and `omnibot-proto` (the shared message structs). `omnibot-cmd`'s `build.rs` compiles `../../rocbotnet/protocol/roclink-rfc/src/*.c` with the `cc` crate.
+- `pi/`: the Ansible for the Pi.
+- Session-mode work (§5.2) is done in rocbotnet's `roclink-rfc` and committed there.
+
+## 9. Decisions and remaining questions
+
+Decided: one-time server codes; throttle + direction + rotate; Pi 3; no encoders, no current sense, no battery measurement; 3 bots, 3 drivers, one bot each; a separate repository; DRV8833 modules break out nFAULT (`ULT`).
+
+Still open, none of it blocking the start:
+1. Maximum drive time per lease (default 10 min).
+2. The firmware pin map, and whether the modules pull `EEP` (nSLEEP) high on the board (§6.1).
+3. The roclink net id, UDP port and application schema numbers: pick values that don't collide with the scavenger hunt.
+4. Whether `omnibot-cmd` enforces lease ids as a second check (§4). Recommended: yes.
