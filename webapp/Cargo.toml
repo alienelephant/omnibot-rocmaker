@@ -3,7 +3,7 @@
 # shim (roclink). The web app (omnibot-web) joins later.
 [workspace]
 resolver = "2"
-members = ["crates/roclink", "crates/omnibot-proto", "crates/omnibot-cmd"]
+members = ["crates/roclink", "crates/omnibot-proto", "crates/omnibot-cmd", "crates/omnibot-web"]
 
 [workspace.package]
 edition = "2021"

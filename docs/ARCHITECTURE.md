@@ -72,9 +72,10 @@ Users join with two QR codes on a sign: a `WIFI:T:SAE;S:…;P:…;;` code, then 
 ### 3.4 The WebSocket
 
 - `GET /ws/drive`, upgraded only with a valid session cookie that holds a lease, and an `Origin` that matches the server. No CORS headers anywhere.
-- **Up (browser → server), binary, 3 bytes:** `vx:i8 vy:i8 w:i8`, each in −100..100. Sent about every 33 ms (30 Hz) while the stick is held. One zero frame is sent on release, then nothing. Any other length or a text frame closes the socket.
-- **Down (server → browser), binary:** bot status (§5.4) at up to 10 Hz, and the lease state.
-- The server clamps, drops anything above 50 Hz per session, and sets `TCP_NODELAY`.
+- **Up (browser → server), binary:** a 3-byte DRIVE, `vx:i8 vy:i8 w:i8`, each in −100..100, sent about every 33 ms (30 Hz) while the pad is held, with one zero frame on release; or the 1-byte STOP, `01`. Any other length, an out-of-range value or a text frame closes the socket. Every frame counts as input for the lease's idle timer.
+- **Down (server → browser), binary:** `91 bot` (hello) on connect, then the cmd → web messages for that bot (`81` STATUS, `82` online, `83` offline, §4), and `90 reason` when the lease ends, before the server closes the socket.
+- Closing the page sends STOP. The lease stays until it goes idle, so reloading the page doesn't lose the bot.
+- The server checks the range, drops anything faster than one DRIVE per 18 ms per page, and omnibot-cmd clamps and rate-limits again.
 - The UI maps its controls to (vx, vy, w), so changing the control scheme never touches the server, the protocol or the firmware.
 
 ### 3.5 Controls (decided: throttle + direction + rotate)

@@ -1,0 +1,30 @@
+[package]
+name = "omnibot-web"
+version = "0.1.0"
+description = "omnibot's web app: join a bot with its one-time code, drive it from the browser"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+omnibot-proto = { path = "../omnibot-proto" }
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "macros", "sync", "signal", "io-util"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+log = "0.4"
+env_logger = "0.11"
+getrandom = "0.2"
+anyhow = "1"
+argon2 = "0.5"
+base64 = "0.22"
+
+[dev-dependencies]
+omnibot-cmd = { path = "../omnibot-cmd" }
+roclink = { path = "../roclink" }
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+tokio-tungstenite = "0.29"
+tempfile = "3"

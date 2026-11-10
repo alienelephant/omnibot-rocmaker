@@ -1,0 +1,24 @@
+# /etc/omnibot/web.toml: omnibot-web's configuration (docs/ARCHITECTURE.md 3).
+
+listen = "10.42.1.1:80"                 # the Pi on the AP: what phones open (needs CAP_NET_BIND_SERVICE)
+operator_listen = "192.168.8.50:8081"   # the Pi's Ethernet address, or 127.0.0.1 over SSH. Never the AP.
+cmd_socket = "/run/omnibot/cmd.sock"
+
+# omnibot-web hash-password   (type the password; paste the line it prints)
+operator_password_hash = "$argon2id$v=19$m=19456,t=2,p=1$..."
+
+# idle_timeout_s = 60      # a lease with no input for this long ends
+# max_drive_s = 600        # a turn's length (0 = no limit)
+# code_ttl_s = 600         # an unused code is replaced after this long
+
+[[bot]]
+id = 1
+name = "Red"
+
+[[bot]]
+id = 2
+name = "Blue"
+
+[[bot]]
+id = 3
+name = "Green"

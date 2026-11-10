@@ -1,0 +1,89 @@
+/* omnibot: one stylesheet for the app and the operator page. */
+:root {
+  --bg: #12151a;
+  --panel: #1c2129;
+  --line: #2c333e;
+  --text: #e8ebf0;
+  --dim: #8b93a1;
+  --accent: #4fa3ff;
+  --ok: #3ccf7a;
+  --bad: #ff6b5e;
+  --stop: #e5352a;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+  font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+h1 { font-size: 1.6rem; margin: 0 0 0.25rem; }
+h2 { font-size: 1.2rem; margin: 0 0 0.75rem; }
+button { font: inherit; font-weight: 600; border: 0; border-radius: 10px; padding: 0.7rem 1.1rem;
+  background: var(--accent); color: #fff; min-height: 44px; cursor: pointer; }
+button.secondary { background: var(--line); color: var(--text); }
+button:focus-visible, input:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.pill { display: inline-block; padding: 0.15rem 0.6rem; border-radius: 999px; background: var(--line);
+  color: var(--dim); font-size: 0.85rem; }
+.pill.ok, .pill.free { background: #173b28; color: var(--ok); }
+.pill.bad, .pill.in-use { background: #3e1d1b; color: var(--bad); }
+.pill.yours { background: #173052; color: var(--accent); }
+.dim { color: var(--dim); }
+.error { color: var(--bad); min-height: 1.4em; }
+
+/* ---------------------------------------------------------------- home */
+.home main { max-width: 32rem; margin: 0 auto; padding: 1.5rem 1rem; }
+.lead { color: var(--dim); margin: 0 0 1rem; }
+.bots { list-style: none; padding: 0; margin: 0 0 1.5rem; display: grid; gap: 0.6rem; }
+.bot { display: flex; align-items: center; gap: 0.75rem; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 12px; padding: 0.75rem 1rem; }
+.bot .name { font-weight: 600; flex: 1; }
+.bot.offline { opacity: 0.55; }
+.claim { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 1rem; }
+.claim input { width: 100%; font-size: 2rem; letter-spacing: 0.4em; text-align: center; padding: 0.5rem;
+  border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text); margin-bottom: 0.75rem; }
+.row { display: flex; gap: 0.6rem; }
+
+/* --------------------------------------------------------------- drive */
+.drive { overflow: hidden; touch-action: none; -webkit-user-select: none; user-select: none;
+  -webkit-touch-callout: none; display: flex; flex-direction: column; }
+.bar { display: flex; align-items: center; gap: 0.6rem; padding: 0.4rem 0.75rem; background: var(--panel);
+  border-bottom: 1px solid var(--line); flex: none; }
+.bar .name { font-weight: 700; margin-right: auto; }
+.bar button { padding: 0.35rem 0.9rem; min-height: 36px; }
+.controls { flex: 1; display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.75rem 1.25rem; }
+.dial, .pad { position: relative; flex: none; width: min(calc(100vh - 110px), 36vw); height: min(calc(100vh - 110px), 36vw);
+  touch-action: none; background: var(--panel); border: 2px solid var(--line); }
+.dial { border-radius: 50%; }
+.dial-arrow { position: absolute; left: 50%; top: 8%; width: 0; height: 42%; border-left: 6px solid var(--accent);
+  margin-left: -3px; transform-origin: 50% 100%; }
+.dial-arrow::before { content: ""; position: absolute; left: -15px; top: -10px; border: 12px solid transparent;
+  border-bottom: 16px solid var(--accent); border-top: 0; }
+.dial-center { position: absolute; left: 50%; top: 50%; width: 30%; height: 30%; transform: translate(-50%, -50%);
+  border-radius: 50%; background: var(--bg); border: 2px solid var(--line); display: grid; place-items: center;
+  color: var(--dim); font-weight: 700; }
+.pad { border-radius: 18px; }
+.pad-axis { position: absolute; background: var(--line); }
+.pad-axis.v { left: 50%; top: 8%; bottom: 8%; width: 2px; }
+.pad-axis.h { top: 50%; left: 8%; right: 8%; height: 2px; }
+.knob { position: absolute; left: 50%; top: 50%; width: 56px; height: 56px; margin: -28px 0 0 -28px;
+  border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 6px rgba(79, 163, 255, 0.25); }
+.mid { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 1rem; min-width: 0; }
+.stop { background: var(--stop); font-size: 1.4rem; padding: 1rem 2rem; border-radius: 999px; min-width: 9rem; }
+.duty { width: 100%; max-width: 14rem; display: grid; gap: 6px; }
+.dbar { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; }
+.dbar span { display: block; height: 100%; width: 0; margin-left: 50%; background: var(--accent); }
+.msg { color: var(--bad); text-align: center; min-height: 1.4em; margin: 0; }
+.turn-hint { display: none; }
+@media (orientation: portrait) {
+  .drive .controls { flex-direction: column; justify-content: center; }
+  .dial, .pad { width: min(38vh, 70vw); height: min(38vh, 70vw); }
+  .mid { flex: none; }
+  .turn-hint { display: block; text-align: center; color: var(--dim); margin: 0 0 0.75rem; }
+}
+
+/* ------------------------------------------------------------ operator */
+.operator main { max-width: 60rem; margin: 0 auto; padding: 1.5rem 1rem; }
+.op-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 1rem; }
+table { width: 100%; border-collapse: collapse; background: var(--panel); border-radius: 12px; overflow: hidden; }
+th, td { text-align: left; padding: 0.7rem 0.8rem; border-bottom: 1px solid var(--line); vertical-align: middle; }
+th { color: var(--dim); font-weight: 600; font-size: 0.85rem; }
+tr.offline td { color: var(--dim); }
+.code .big { font-size: 1.8rem; font-weight: 700; letter-spacing: 0.15em; font-variant-numeric: tabular-nums; }
+.actions { display: flex; gap: 0.4rem; justify-content: flex-end; }

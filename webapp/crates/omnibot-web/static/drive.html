@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>omnibot: drive</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="drive">
+<header class="bar">
+  <span id="bot-name" class="name">omnibot</span>
+  <span id="conn" class="pill">connecting</span>
+  <span id="state" class="pill"></span>
+  <span id="rssi" class="dim"></span>
+  <button id="leave" class="secondary">Leave</button>
+</header>
+<section class="controls">
+  <div id="dial" class="dial" role="slider" aria-label="direction of travel">
+    <div id="dial-arrow" class="dial-arrow"></div>
+    <div class="dial-center" title="tap to face forward">F</div>
+  </div>
+  <div class="mid">
+    <button id="stop" class="stop">STOP</button>
+    <div class="duty" aria-label="motor drive">
+      <div class="dbar"><span id="d0"></span></div>
+      <div class="dbar"><span id="d1"></span></div>
+      <div class="dbar"><span id="d2"></span></div>
+    </div>
+    <p id="msg" class="msg" role="status"></p>
+  </div>
+  <div id="pad" class="pad" role="slider" aria-label="throttle up and down, rotate left and right">
+    <div class="pad-axis v"></div>
+    <div class="pad-axis h"></div>
+    <div id="knob" class="knob"></div>
+  </div>
+</section>
+<p class="turn-hint">Turn your phone sideways to drive.</p>
+<script src="/drive.js"></script>
+</body>
+</html>
