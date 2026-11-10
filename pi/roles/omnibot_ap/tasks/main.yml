@@ -36,11 +36,25 @@
 
 # ------------------------------------------------------------ the adapter
 
+- name: The Wi-Fi interfaces on this Pi
+  ansible.builtin.shell: |
+    for i in /sys/class/net/*; do
+      [ -d "$i/wireless" ] || [ -e "$i/phy80211" ] || continue
+      echo "$(basename "$i") $(basename "$(readlink -f "$i/device/driver")") $(cat "$i/address")"
+    done
+  register: wifi_ifaces
+  changed_when: false
+  check_mode: false  # read-only: also in --check runs
+
 - name: The adapter is there
-  ansible.builtin.stat:
-    path: /sys/class/net/{{ omnibot_ap_dev }}
-  register: ap_dev
-  failed_when: not ap_dev.stat.exists
+  ansible.builtin.assert:
+    that: wifi_ifaces.stdout_lines | select('match', omnibot_ap_dev ~ ' ') | list | length > 0
+    fail_msg: >-
+      There's no Wi-Fi interface called {{ omnibot_ap_dev }}. This Pi has:
+      {{ wifi_ifaces.stdout_lines | join('; ') | default('none', true) }} (name, driver, MAC).
+      brcmfmac is the Pi's built-in radio. For WPA3, plug in a USB adapter with an mt76 driver
+      and set omnibot_ap_mac to its MAC. For a WPA2 bench test on the built-in radio, set
+      omnibot_ap_iface to it and omnibot_ap_security: wpa2.
 
 - name: Its driver
   ansible.builtin.shell: basename "$(readlink -f /sys/class/net/{{ omnibot_ap_dev }}/device/driver)"
