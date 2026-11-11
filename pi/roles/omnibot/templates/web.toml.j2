@@ -1,5 +1,5 @@
 # {{ ansible_managed }}
-listen = "{{ omnibot_ap_address }}:80"
+listen = "{{ omnibot_web_address }}:{{ omnibot_web_port }}"
 operator_listen = "{{ omnibot_operator_listen }}"
 cmd_socket = "/run/omnibot/cmd.sock"
 operator_password_hash = "{{ omnibot_operator_password_hash }}"

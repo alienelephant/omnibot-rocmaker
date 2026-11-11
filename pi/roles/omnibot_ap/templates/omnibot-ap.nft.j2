@@ -1,10 +1,13 @@
 #!/usr/sbin/nft -f
 # {{ ansible_managed }}
-# The omnibot access point ({{ omnibot_ap_dev }}), ARCHITECTURE.md 7. Devices on
-# it may get an address (DHCP), resolve names (DNS), open the app (TCP 80),
-# and, bots only, talk to omnibot-cmd (UDP {{ omnibot_cmd_port }}). Nothing else:
-# no SSH, no operator page, no forwarding anywhere. Other TCP is reset at once
-# so phones' apps fail fast instead of hanging.
+# The Pi's two networks, ARCHITECTURE.md 7. Nothing crosses between them.
+#
+#   bots  ({{ omnibot_ap_dev }}, {{ omnibot_ap_address }}): DHCP, and omnibot-cmd (UDP {{ omnibot_cmd_port }}),
+#         from the bots only. No DNS, no web app, no SSH.
+{% if omnibot_user_firewall %}
+#   users ({{ omnibot_user_iface }}, the router's network): the web app (TCP {{ omnibot_web_port }}), SSH,
+#         mDNS, DHCP replies, ping. Never omnibot-cmd.
+{% endif %}
 #
 # Only this table is touched, so other nftables rules stay as they are; a drop
 # here wins over an accept elsewhere.
@@ -13,6 +16,8 @@ delete table inet omnibot_ap
 
 table inet omnibot_ap {
 {% set macs = omnibot_bots | map(attribute='mac') | select('string') | select('match', '.+') | list %}
+{% set admin4 = omnibot_admin_sources | reject('search', ':') | list %}
+{% set admin6 = omnibot_admin_sources | select('search', ':') | list %}
 {% if macs | length > 0 %}
     set bots {
         type ether_addr
@@ -20,30 +25,72 @@ table inet omnibot_ap {
     }
 
 {% endif %}
-    chain input {
-        type filter hook input priority filter - 10; policy accept;
-        iifname "{{ omnibot_ap_dev }}" jump from_ap
+{% if admin4 | length > 0 %}
+    set admin4 {
+        type ipv4_addr
+        flags interval
+        elements = { {{ admin4 | join(', ') }} }
     }
 
-    chain from_ap {
+{% endif %}
+{% if admin6 | length > 0 %}
+    set admin6 {
+        type ipv6_addr
+        flags interval
+        elements = { {{ admin6 | join(', ') }} }
+    }
+
+{% endif %}
+    chain input {
+        type filter hook input priority filter - 10; policy accept;
+        iifname "{{ omnibot_ap_dev }}" jump from_bots
+{% if omnibot_user_firewall %}
+        iifname "{{ omnibot_user_iface }}" jump from_users
+{% endif %}
+    }
+
+    chain from_bots {
         ct state established,related accept
         udp dport 67 accept comment "DHCP"
-        udp dport 53 accept comment "DNS"
-        tcp dport 53 accept comment "DNS"
-        tcp dport 80 accept comment "omnibot-web"
 {% if macs | length > 0 %}
         udp dport {{ omnibot_cmd_port }} ether saddr @bots accept comment "omnibot-cmd, the bots only"
 {% else %}
         udp dport {{ omnibot_cmd_port }} accept comment "omnibot-cmd"
 {% endif %}
         icmp type echo-request accept
+        counter drop
+    }
+{% if omnibot_user_firewall %}
+
+    chain from_users {
+        ct state established,related accept
+        ct state invalid drop
+        tcp dport {{ omnibot_web_port }} accept comment "omnibot-web"
+{% if omnibot_admin_sources | length > 0 %}
+{% if admin4 | length > 0 %}
+        tcp dport 22 ip saddr @admin4 accept comment "SSH, admins only"
+{% endif %}
+{% if admin6 | length > 0 %}
+        tcp dport 22 ip6 saddr @admin6 accept comment "SSH, admins only"
+{% endif %}
+{% else %}
+        tcp dport 22 accept comment "SSH (key only)"
+{% endif %}
+        udp dport 68 accept comment "DHCP replies (the Pi's own address)"
+        udp dport 5353 accept comment "mDNS"
+        icmp type echo-request accept
+        meta l4proto ipv6-icmp accept comment "IPv6 neighbour discovery"
         meta l4proto tcp counter reject with tcp reset
         counter drop
     }
+{% endif %}
 
     chain forward {
         type filter hook forward priority filter - 10; policy accept;
-        iifname "{{ omnibot_ap_dev }}" counter drop comment "the AP reaches the Pi only"
+        iifname "{{ omnibot_ap_dev }}" counter drop comment "the bots reach the Pi only"
         oifname "{{ omnibot_ap_dev }}" counter drop
+{% if omnibot_user_firewall %}
+        iifname "{{ omnibot_user_iface }}" counter drop comment "the users reach the Pi only"
+{% endif %}
     }
 }

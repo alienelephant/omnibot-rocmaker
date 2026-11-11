@@ -4,7 +4,9 @@
 #   ansible-vault encrypt group_vars/all/vault.yml
 # .vault-pass is never committed: copy it between machines by hand.
 
-# The access point's passphrase (8-63 characters; long and random).
+# The bots' network passphrase (8-63 characters; long and random). Only the
+# bots (WIFI_PASSWORD in firmware/include/secrets.h) and the Pi know it: never
+# give it to users, who join the users' router instead.
 vault_ap_passphrase: "change me to something long"
 
 # The operator page's password hash:

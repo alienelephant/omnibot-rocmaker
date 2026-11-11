@@ -161,23 +161,53 @@
       ansible.builtin.fail:
         msg: "{{ cmd_log.stdout_lines }}"
 
-- name: The app answers on the AP address (a phone's connectivity check)
+- name: The app answers on the users' network address
   ansible.builtin.uri:
-    url: "http://{{ omnibot_ap_address }}/generate_204"
+    url: "http://{{ omnibot_web_address }}:{{ omnibot_web_port }}/generate_204"
     status_code: 204
   register: app_check
   retries: 10
   delay: 1
   until: app_check.status == 204
 
+- name: Each service listens on its own network only (cmd on the bots', web on the users')
+  ansible.builtin.shell: |
+    echo "cmd $(ss -Hlun 'sport = :{{ omnibot_cmd_port }}' | awk '{print $4}' | sort -u | xargs)"
+    echo "web $(ss -Hltn 'sport = :{{ omnibot_web_port }}' | awk '{print $4}' | sort -u | xargs)"
+  register: listening
+  changed_when: false
+  failed_when: >-
+    listening.stdout_lines != ['cmd ' ~ omnibot_ap_address ~ ':' ~ omnibot_cmd_port,
+                               'web ' ~ omnibot_web_address ~ ':' ~ omnibot_web_port]
+
 - name: The operator page wants the password
   ansible.builtin.uri:
     url: "http://{{ omnibot_operator_listen }}/"
     status_code: 401
 
+# From this machine, through the Pi's firewall: proves users can reach the app
+# when this machine is on the users' network. Only a warning: it may not be.
+- name: The app, from this machine
+  ansible.builtin.uri:
+    url: "http://{{ omnibot_web_address }}:{{ omnibot_web_port }}/generate_204"
+    status_code: 204
+    timeout: 5
+  delegate_to: localhost
+  become: false
+  register: app_from_here
+  failed_when: false
+
+- name: Couldn't reach the app from this machine
+  ansible.builtin.debug:
+    msg: >-
+      http://{{ omnibot_web_address }}/ didn't answer from this machine ({{ app_from_here.msg | default('') }}).
+      Fine if this machine isn't on the users' network; otherwise check the router and the firewall.
+  when: app_from_here.status | default(0) != 204
+
 - name: Where things are
   ansible.builtin.debug:
     msg:
-      - "Phones: join Wi-Fi '{{ omnibot_ap_ssid }}', open http://{{ omnibot_ap_address }}/ (any name works)"
+      - "Users: join the users' router's Wi-Fi, open http://{{ omnibot_web_address }}/ (or http://{{ ansible_facts.hostname }}.local/)"
+      - "Bots: Wi-Fi '{{ omnibot_ap_ssid }}' (vault_ap_passphrase), gateway {{ omnibot_ap_address }}"
       - "Operator: ssh -L 8081:{{ omnibot_operator_listen }} {{ ansible_user }}@{{ ansible_host }}, then http://127.0.0.1:8081/"
       - "Logs: journalctl -u omnibot-cmd -u omnibot-web -f"

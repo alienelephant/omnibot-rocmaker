@@ -1,8 +1,8 @@
 //! The two HTTP faces of omnibot-web (docs/ARCHITECTURE.md section 3):
 //!
-//! - the phones' app on the AP: the bot list, code entry, the drive page and
-//!   its WebSocket, and the OS connectivity checks;
-//! - the operator page, on its own listener (Ethernet or localhost), behind a
+//! - the phones' app on the users' network: the bot list, code entry, the
+//!   drive page and its WebSocket, and the OS connectivity checks;
+//! - the operator page, on its own listener (localhost, over SSH), behind a
 //!   password.
 //!
 //! Plain HTTP (no internet means no certificate, section 3.1): the session

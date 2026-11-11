@@ -6,9 +6,10 @@
 #include "secrets.h"
 #endif
 
-// --- Wi-Fi: the Pi's access point (docs/ARCHITECTURE.md section 3.1)
+// --- Wi-Fi: the bots' network, the Pi's access point (docs/ARCHITECTURE.md
+// sections 3.1, 7). Users are on a different network and can't reach the bots.
 #ifndef WIFI_SSID
-#define WIFI_SSID "omnibot"
+#define WIFI_SSID "omnibot-link"
 #endif
 #ifndef WIFI_PASSWORD
 #define WIFI_PASSWORD "omnibot-demo"

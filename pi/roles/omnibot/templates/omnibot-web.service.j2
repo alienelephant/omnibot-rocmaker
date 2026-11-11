@@ -1,8 +1,9 @@
 # {{ ansible_managed }}
 [Unit]
-Description=omnibot web app (phones on the AP) and operator page
-After=network.target omnibot-ap-addr.service omnibot-cmd.service
-Wants=omnibot-ap-addr.service omnibot-cmd.service
+Description=omnibot web app (the users' network) and operator page
+# It listens on the users' network address ({{ omnibot_user_iface }}), so it waits for it.
+After=network-online.target omnibot-cmd.service
+Wants=network-online.target omnibot-cmd.service
 
 [Service]
 User=botweb

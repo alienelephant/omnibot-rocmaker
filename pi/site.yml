@@ -2,7 +2,7 @@
 #
 #   ansible-playbook site.yml                 # everything
 #   ansible-playbook site.yml --tags omnibot  # rebuild and redeploy the two services
-#   ansible-playbook site.yml --tags ap       # the access point, DNS/DHCP and firewall
+#   ansible-playbook site.yml --tags ap       # the bots' AP, DHCP, and the firewall for both networks
 #
 # Needs: group_vars/all/vault.yml (see vault.example.yml) and .vault-pass.
 - name: omnibot Pi

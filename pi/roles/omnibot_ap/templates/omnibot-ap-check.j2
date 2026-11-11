@@ -1,8 +1,9 @@
 #!/bin/sh
 # {{ ansible_managed }}
-# Checks the omnibot access point and says what's wrong. Run as root:
+# Checks the bots' access point and says what's wrong. Run as root:
 #   sudo omnibot-ap-check          (--wait: give the services 3 s first)
-# Exit 0 and "ok" when the AP, its security, its address, DHCP and DNS are right.
+# Exit 0 and "ok" when the AP, its security, its address and DHCP are right,
+# and nothing answers DNS (the bots' network has none).
 
 dev="{{ omnibot_ap_dev }}"
 addr="{{ omnibot_ap_address }}"
@@ -21,8 +22,7 @@ ip -4 -br addr show "$dev" | grep -q " $addr/" || fail "$dev doesn't have $addr:
 
 udp=$(ss -ulpnH)
 echo "$udp" | grep ":67 " | grep -q dnsmasq || fail "dnsmasq isn't serving DHCP (still on an old config?): systemctl restart dnsmasq"
-echo "$udp" | grep " $addr:53 " | grep -q dnsmasq || fail "dnsmasq isn't answering DNS on $addr: systemctl restart dnsmasq"
-other=$(echo "$udp" | grep ":53 " | grep dnsmasq | grep -v " $addr:53 ")
-[ -z "$other" ] || fail "dnsmasq also answers DNS off the AP (it should only on $addr): $other"
+dns=$( (echo "$udp"; ss -tlpnH) | grep ":53 " | grep dnsmasq)
+[ -z "$dns" ] || fail "dnsmasq still answers DNS (an old config?): systemctl restart dnsmasq: $dns"
 
 echo "omnibot-ap-check: ok ($dev, $addr, {{ omnibot_ap_security }})"

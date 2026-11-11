@@ -1,5 +1,5 @@
 # {{ ansible_managed }}
-# The omnibot access point (ARCHITECTURE.md 3.1).
+# The bots' access point (ARCHITECTURE.md 3.1, 7): the bots and the Pi only.
 interface={{ omnibot_ap_dev }}
 driver=nl80211
 ctrl_interface=/var/run/hostapd
@@ -15,7 +15,7 @@ wmm_enabled=1
 auth_algs=1
 ignore_broadcast_ssid=0
 
-# Client isolation: phones and bots reach the Pi, never each other.
+# Client isolation: each bot reaches the Pi, never another bot.
 ap_isolate=1
 
 {% if omnibot_ap_security == 'wpa3' %}

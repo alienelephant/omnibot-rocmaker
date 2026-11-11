@@ -5,7 +5,8 @@ Status: draft. Open questions are marked **OPEN** and collected in §9.
 ## 1. Constraints
 
 - No internet, ever, at the venue. So no public CA, no NTP, no CDN.
-- We run the access point, on a Raspberry Pi that also hosts the web app and the command service.
+- A Raspberry Pi hosts the web app and the command service, and runs the bots' access point.
+- **Users and bots are on different networks.** The bots and the Pi share the Pi's access point; users join a separate router, which the Pi is on by Ethernet. No user can send anything to a bot directly.
 - Users are on their own phones and tablets (iOS and Android). We can't install anything on them.
 - A user may drive a bot only after entering a per-bot code.
 - The bot link uses roclink (`../rocbotnet/protocol/roclink-rfc`), in session mode.
@@ -14,19 +15,21 @@ Status: draft. Open questions are marked **OPEN** and collected in §9.
 ## 2. Overview
 
 ```
- phone / tablet          Raspberry Pi (AP + services)                       robot (XIAO ESP32-S3)
- ┌────────────┐  Wi-Fi   ┌──────────────┐  Unix socket  ┌───────────────┐   Wi-Fi    ┌──────────────┐
- │ browser    │  WPA3    │ omnibot-web  │  fixed binary │ omnibot-cmd   │  UDP,      │ firmware     │
- │ joystick UI├─────────►│ (Rust, axum) ├──────────────►│ (Rust + the   ├───────────►│ roclink node │
- │            │◄─────────┤ user botweb  │◄──────────────┤ roclink C lib)│◄───────────┤ always-listen│
- └────────────┘ HTTP +   └──────────────┘  SO_PEERCRED  │ user botcmd   │  roclink   └──────────────┘
-               WebSocket                                └───────────────┘  session,
-                                                                            AES-128-CCM
+   the users' network                     Raspberry Pi                                the bots' network
+ ┌────────────┐ Wi-Fi ┌────────┐ Ethernet ┌──────────────┐ Unix socket ┌───────────────┐ the Pi's AP ┌──────────────┐
+ │ browser    ├──────►│ users' ├─────────►│ omnibot-web  ├────────────►│ omnibot-cmd   ├────────────►│ robot        │
+ │ joystick UI│◄──────┤ router │◄─────────┤ user botweb  │◄────────────┤ user botcmd   │◄────────────┤ roclink node │
+ └────────────┘       └────────┘   eth0   └──────────────┘ SO_PEERCRED └───────────────┘    wlan0    └──────────────┘
+  phone / tablet                    HTTP + WebSocket,       fixed binary    roclink session over UDP,    XIAO ESP32-S3
+                                    on eth0 only                            AES-128-CCM, on wlan0 only
 ```
+
+The Pi forwards nothing between eth0 and wlan0, and users never learn the bots' Wi-Fi passphrase. A user's only path to a bot is a joystick message through both services.
 
 | Link | Protects against | How |
 |---|---|---|
-| 1. browser ↔ web | sniffing, injection by outsiders and other users | WPA3-SAE, AP client isolation, one-time join codes, session leases |
+| users ↔ bots | anyone on the users' network reaching a bot | separate networks: the bots' passphrase is known only to the bots and the Pi; no forwarding; the users' side of the Pi reaches only the web app |
+| 1. browser ↔ web | sniffing, injection by outsiders and other users | the router's WPA3 (or WPA2) and client isolation, one-time join codes, session leases |
 | 2. web ↔ cmd | other processes on the Pi, a compromised web app | Unix socket, file permissions, peer uid check, fixed 8-byte messages, clamping again |
 | 3. cmd ↔ robot | everything on the air, even on an open network | roclink: per-bot keys, sessions, counters, replay refusal, freshness binding |
 | robot itself | everything above failing | message allow-list, speed cap, ramp limit, deadman stop |
@@ -37,27 +40,26 @@ Status: draft. Open questions are marked **OPEN** and collected in §9.
 
 ### 3.1 Why no TLS, and what replaces it
 
-With no internet there's no public certificate. A private CA would have to be installed and trusted on every guest's phone, and a self-signed certificate teaches users to click through warnings. So the page is served over plain HTTP, and **the Wi-Fi does the work**:
+With no internet there's no public certificate. A private CA would have to be installed and trusted on every guest's phone, and a self-signed certificate teaches users to click through warnings. So the page is served over plain HTTP, and **the users' Wi-Fi does the work**. These are settings on the users' router, not on the Pi:
 
-- **WPA3-SAE** (`wpa_key_mgmt=SAE`, `ieee80211w=2`). Each client gets its own keys, so knowing the passphrase doesn't let you decrypt another phone's traffic, unlike WPA2-PSK.
-- **Client isolation** (`ap_isolate=1`, plus an nftables drop between client addresses). Phones can reach the Pi, not each other, so there's no ARP spoofing or MITM between users.
+- **WPA3-SAE**, if the router offers it. Each client gets its own keys, so knowing the passphrase doesn't let you decrypt another phone's traffic, unlike WPA2-PSK. Android 10+ and iOS 13+ support it; WPA3 transition mode (WPA2 + WPA3) is the fallback for older phones, and it reopens passive sniffing for WPA2 clients.
+- **Client isolation** (often "AP isolation" or "guest network"). Phones can't reach each other, so there's no ARP spoofing or MITM between users. The Pi, on a LAN port, stays reachable.
+- **The router dedicated to users**, ideally: not the network you manage things from. The Pi's firewall lets that network reach only the web app, SSH (key-only, optionally limited to `omnibot_admin_sources`), mDNS and ping.
 - **Residual risk:** anyone with the passphrase could run an evil-twin AP. That's accepted: §6 bounds the damage.
 
-Android 10+ and iOS 13+ support WPA3. If an older phone has to be supported, WPA3 transition mode (WPA2 + WPA3) is the fallback, and it reopens passive sniffing for WPA2 clients.
-
-**WPA3 protects only the phone → Pi leg.** The bot link's security comes entirely from roclink (§5), which is designed for open or untrusted carriers. The ESP32-S3 does support WPA3-SAE as a station (ESP-IDF, and the Arduino core, which has SAE enabled), so by default the bots join the same WPA3 SSID. If a bot has trouble with SAE, it can use a separate hidden WPA2 (or open) SSID instead without weakening anything.
-
-**Hardware:** the Pi's built-in brcmfmac radio is unreliable in AP mode beyond WPA2-PSK (see `roclink-gateway/roles/node_ap`). Use a USB adapter with an in-kernel mac80211 driver (mt76: MT7612U or MT7921AU), where hostapd handles SAE itself. **To verify on the bench.**
+**The bots' network is the Pi's own access point** (its built-in brcmfmac radio, 2.4 GHz like the bots), with `ap_isolate=1` so bots can't reach each other. It runs WPA2-PSK, which is all brcmfmac can do as an AP. The passphrase is known only to the bots and the Pi, so no user is ever on that network. The bot link's security still comes entirely from roclink (§5), which is designed for open or untrusted carriers; the Wi-Fi only keeps users off the bots' network. For WPA3 there, use a USB adapter with an mt76 driver (MT7612U, MT7921AU) and `omnibot_ap_security: wpa3`. The ESP32-S3 supports SAE as a station.
 
 ### 3.2 Phones on a network without internet
 
-Phones that see "no internet" may send traffic over cellular, or offer to disconnect. The Pi runs dnsmasq so every name resolves to the Pi, and the web app answers the OS connectivity checks:
+The users' router does DHCP and DNS, so the Pi needs a **fixed address on it** (a DHCP reservation). Users open `http://<that address>/`, or `http://<pi hostname>.local/` (Avahi runs on the users' side).
+
+If the router has no internet, phones that see "no internet" may send traffic over cellular, or offer to disconnect. Addresses on the Wi-Fi's own subnet still go over Wi-Fi on current iOS and Android, so the app keeps working. The web app also answers the OS connectivity checks, which helps only if the router's DNS points those names at the Pi (optional, on the router):
 - Apple: `/hotspot-detect.html` returns the `Success` page;
 - Android: `/generate_204` returns 204.
 
-Android also probes over HTTPS, which can't succeed, so it may report "limited connectivity". **To test on real devices.** The fallback is telling users to keep the connection, or to turn off mobile data.
+**To test on real devices.** The fallback is telling users to keep the connection, or to turn off mobile data.
 
-Users join with two QR codes on a sign: a `WIFI:T:SAE;S:…;P:…;;` code, then `http://drive.bot/`.
+Users join with two QR codes on a sign: the router's `WIFI:T:SAE;S:…;P:…;;` code, then `http://<the Pi's address>/`.
 
 ### 3.3 Joining a bot
 
@@ -114,7 +116,7 @@ The landscape layout is designed for two thumbs:
 
 - All assets are served from the Pi with a strict CSP (`default-src 'self'`), with no inline script and no third-party code.
 - Code entry is a plain form POST protected by `SameSite=Strict` and an `Origin` check.
-- **Operator page:** it lists bots, shows codes, ends leases and stops all bots. It's served on a **separate listener bound to the Pi's Ethernet port** (or to localhost, reached over an SSH tunnel), with its own password. Never on the user Wi-Fi.
+- **Operator page:** it lists bots, shows codes, ends leases and stops all bots. It's served on a **separate listener bound to localhost**, reached over an SSH tunnel, with its own password. Never on the users' network: `omnibot-web` refuses an operator address equal to the app's, or a wildcard (`0.0.0.0`, `::`).
 
 ## 4. Link 2: web app ↔ command service
 
@@ -138,7 +140,7 @@ The landscape layout is designed for two thumbs:
 
 ### 5.1 Roles
 
-- `omnibot-cmd` is a **roclink gateway**, address `0xFF01`, on UDP port **3335** at `10.42.1.1`, on omnibot's own roclink net **`0x4F`**. The bots are nodes `0x0001`–`0x0003` (the bot number) and join `0xFF01` directly, not "any gateway". The Pi's AP subnet is `10.42.1.0/24`, so it can't be confused with the scavenger hunt's `roclink-nodes` (`10.42.0.0/24`). It also does the hub's §9.1 duties, because it is the only gateway: a per-bot downlink `seq` that is persisted and starts at a random value, plus replay state.
+- `omnibot-cmd` is a **roclink gateway**, address `0xFF01`, on UDP port **3335** at `10.42.1.1`, on omnibot's own roclink net **`0x4F`**. The bots are nodes `0x0001`–`0x0003` (the bot number) and join `0xFF01` directly, not "any gateway". The bots' network is `10.42.1.0/24`, so it can't be confused with the scavenger hunt's `roclink-nodes` (`10.42.0.0/24`). It also does the hub's §9.1 duties, because it is the only gateway: a per-bot downlink `seq` that is persisted and starts at a random value, plus replay state.
 - It links the roclink C library through FFI (the `cc` crate, compiling `roclink-rfc/src/*.c`). The protocol code isn't rewritten in Rust; Rust only wraps it.
 - Each bot is an **always-listening** node in **session mode** (§10.8). It joins at boot, and the motors stay disabled until the join succeeds.
 - Keys: each bot is provisioned with its chain key by `roclink-rfc/tools/provision.py`. The Pi holds the bots' **enrolled peer records**, not the master key; the master stays offline on the bench Mac. A stolen bot exposes only its own key; a stolen Pi exposes the bots enrolled on it.
@@ -206,22 +208,30 @@ Schemas `0x20` (DRIVE), `0x21` (STOP), `0x22` (STATUS). omnibot has its own net,
 
 The Ansible is in `pi/` (`pi/README.md` is the runbook).
 
-- **Raspberry Pi 3** with 64-bit Raspberry Pi OS Lite (Bookworm or later). It has 1 GB RAM and 2.4 GHz-only Wi-Fi.
+- **Raspberry Pi 3** (a 3 B+ on the bench) with 64-bit Raspberry Pi OS Lite (Bookworm or later). It has 1 GB RAM, and one radio that can run only one access point.
   - **Rust is cross-compiled on the controlling machine** (`cargo build --target aarch64-unknown-linux-gnu`, with `aarch64-linux-gnu-gcc` for roclink's C files; cargo-zigbuild on macOS) and Ansible copies the binaries over. Building on a Pi 3 is slow and can run out of memory.
   - roclink's AES comes from Rust's `aes` crate (roclink's `ROCLINK_CRYPTO_CUSTOM` hook), not OpenSSL. The binaries then need only glibc ≥ 2.34, which the playbook checks. The whole test suite also passes as aarch64 binaries under QEMU.
-  - The onboard radio isn't used for the AP; it stays free to be the Pi's own uplink. The AP runs on a USB adapter (§3.1), and 2.4 GHz is fine, since the bots are 2.4 GHz only anyway.
+- **Two networks, one interface each:**
+
+  | | the bots' network | the users' network |
+  |---|---|---|
+  | Interface | `wlan0`, the Pi's access point | `eth0`, to the users' router |
+  | Who | the bots and the Pi | phones and the Pi (and whoever else the router lets on) |
+  | Pi address | `10.42.1.1` (the firmware's `GATEWAY_IP`) | a DHCP reservation on the router |
+  | Listening | `omnibot-cmd`, UDP 3335 | `omnibot-web`, TCP 80; SSH; Avahi |
+  | DHCP / DNS | dnsmasq, DHCP only | the router's |
+
+  The playbook checks that each service listens on its own network's address and nowhere else. IP forwarding is off.
 - **Roles:**
-  - `pi_base`: OS checks, packages, key-only SSH, Avahi kept off the AP.
-  - `omnibot_ap`: hostapd with WPA3-SAE, PMF and `ap_isolate`; dnsmasq for DHCP and catch-all DNS; nftables; an optional stable name for the adapter.
+  - `pi_base`: OS checks, packages, key-only SSH, Avahi kept off the bots' network.
+  - `omnibot_ap`: the bots' access point (hostapd with `ap_isolate`; dnsmasq for DHCP), checks on the users' side, no forwarding, and the firewall for both networks.
   - `omnibot`: build, the `botcmd`/`botweb` users, keys and configs, hardened systemd units, and checks.
-- **nftables on the AP interface** (its own table):
-  - DHCP, DNS and TCP 80 are open to all;
-  - the roclink UDP port is open to the bots, by MAC when MACs are configured;
-  - ping is allowed;
-  - other TCP is reset so phones fail fast, and everything else is dropped;
-  - nothing is forwarded. Client-to-client traffic never reaches IP: hostapd's `ap_isolate` stops it at the AP.
+- **nftables** (one table of its own, `inet omnibot_ap`):
+  - from the bots: DHCP; the roclink UDP port, by MAC when MACs are configured; ping. Everything else is dropped, including DNS, HTTP and SSH;
+  - from the users: TCP 80; SSH, limited to `omnibot_admin_sources` when that's set; DHCP replies, mDNS, ping, ICMPv6. Other TCP is reset so phones fail fast, everything else is dropped, and UDP 3335 is never reachable;
+  - nothing is forwarded, in either direction. Bot-to-bot traffic never reaches IP: hostapd's `ap_isolate` stops it at the AP.
 - **Bots can get fixed DHCP leases by MAC** (`10.42.1.<10+id>`). Identity still comes from the roclink address and key, never from the IP or MAC.
-- **The operator page listens on the Pi's localhost** by default, reached through `ssh -L`. Neither SSH nor the operator page is reachable from the AP.
+- **The operator page listens on the Pi's localhost**, reached through `ssh -L`. It can't be reached from either network.
 
 ## 8. Repository
 
@@ -234,7 +244,7 @@ The Ansible is in `pi/` (`pi/README.md` is the runbook).
 
 ## 9. Decisions and remaining questions
 
-Decided: one-time server codes; throttle + direction + rotate; Pi 3; no encoders, no current sense, no battery measurement; 3 bots, 3 drivers, one bot each; a separate repository; DRV8833 modules break out nFAULT (`ULT`).
+Decided: one-time server codes; throttle + direction + rotate; Pi 3; no encoders, no current sense, no battery measurement; 3 bots, 3 drivers, one bot each; a separate repository; DRV8833 modules break out nFAULT (`ULT`); users and bots on separate networks (users on a router, by Ethernet to the Pi; the bots on the Pi's own access point).
 
 Still open, none of it blocking the start:
 1. Maximum drive time per lease (default 10 min).

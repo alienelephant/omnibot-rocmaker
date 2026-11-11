@@ -1,8 +1,10 @@
-# The bots' and phones' access point (ARCHITECTURE.md 3.1-3.2, 7) on a USB
-# adapter: WPA3-SAE with client isolation, DHCP, DNS that answers every name
-# with the Pi (so phones find the app, and their connectivity checks reach
-# it), and a firewall that lets the network reach only the app, DNS, DHCP and
-# omnibot-cmd. The Pi's own uplink (Ethernet or wlan0) is left alone.
+# The Pi's two networks (ARCHITECTURE.md 3.1, 7), and nothing crossing them:
+#
+#   the bots' network: an access point (client isolation, DHCP, no DNS) that
+#     reaches only omnibot-cmd. Only the bots and the Pi know its passphrase.
+#   the users' network: a separate router, which the Pi joins by Ethernet. The
+#     firewall lets users reach the web app (and SSH, mDNS, ping), never
+#     omnibot-cmd. The router's own settings (DHCP, DNS) are left alone.
 #
 # hostapd runs the AP, not NetworkManager (as in roclink-gateway's node_ap).
 
@@ -75,9 +77,67 @@
     /usr/sbin/iw phy "$phy" info | sed -n '/Supported interface modes/,/:$/p' | grep -q '\* AP$'
   changed_when: false
 
+# ------------------------------------------------------ the users' network
+
+- name: The users' network is a different interface from the bots'
+  ansible.builtin.assert:
+    that:
+      - omnibot_user_iface != omnibot_ap_dev
+      - ansible_facts[omnibot_user_iface] is defined
+      - ansible_facts[omnibot_user_iface].ipv4.address is defined
+    fail_msg: >-
+      omnibot_user_iface ({{ omnibot_user_iface }}) must be the Pi's link to the users' router,
+      with an IPv4 address, and not the bots' access point ({{ omnibot_ap_dev }}).
+
+- name: The web app's address is on that interface
+  ansible.builtin.assert:
+    that: omnibot_web_address == ansible_facts[omnibot_user_iface].ipv4.address
+    fail_msg: >-
+      {{ omnibot_user_iface }} has {{ ansible_facts[omnibot_user_iface].ipv4.address }}, but
+      omnibot_web_address is {{ omnibot_web_address }}. Reserve one address for the Pi in the
+      router's DHCP settings and set omnibot_web_address to it.
+
+- name: Not locking you out (omnibot_admin_sources set)
+  when: omnibot_user_firewall and omnibot_admin_sources | length > 0
+  block:
+    - name: The address you run this from
+      ansible.builtin.shell: echo "${SSH_CLIENT%% *}"  # not under sudo, which drops SSH_CLIENT
+      become: false
+      register: controller_ip
+      changed_when: false
+      check_mode: false
+
+    - name: Is it in omnibot_admin_sources?
+      ansible.builtin.command:
+        argv: "{{ ['python3', '-c', admin_script, controller_ip.stdout] + omnibot_admin_sources }}"
+      vars:
+        admin_script: |
+          import ipaddress, sys
+          ip = ipaddress.ip_address(sys.argv[1])
+          sys.exit(0 if any(ip in ipaddress.ip_network(n, strict=False) for n in sys.argv[2:]) else 1)
+      register: admin_check
+      changed_when: false
+      check_mode: false
+      failed_when: admin_check.rc not in [0, 1]
+
+    - name: It is
+      ansible.builtin.assert:
+        that: admin_check.rc == 0
+        fail_msg: >-
+          You're connecting from {{ controller_ip.stdout }}, which isn't in omnibot_admin_sources
+          ({{ omnibot_admin_sources | join(', ') }}): the firewall would cut off SSH from here.
+
+- name: The Pi forwards nothing (between the networks, or anywhere)
+  ansible.posix.sysctl:
+    name: "{{ item }}"
+    value: "0"
+    sysctl_file: /etc/sysctl.d/90-omnibot-ap.conf
+    state: present
+  loop: [net.ipv4.ip_forward, net.ipv6.conf.all.forwarding]
+
 # --------------------------------------------------------------- firewall
 
-- name: Firewall for the AP
+- name: Firewall for both networks
   ansible.builtin.template:
     src: omnibot-ap.nft.j2
     dest: /etc/omnibot-ap.nft
@@ -91,7 +151,7 @@
     content: |
       # Managed by ansible (omnibot-rocmaker/pi, role omnibot_ap)
       [Unit]
-      Description=Firewall for the omnibot access point
+      Description=Firewall for the omnibot networks (the bots' AP, the users' side)
       Before=network-pre.target
       Wants=network-pre.target
 

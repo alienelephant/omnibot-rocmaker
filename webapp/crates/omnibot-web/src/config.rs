@@ -12,10 +12,10 @@ use crate::registry::Limits;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    /// Where phones reach the app: the Pi's address on the AP, port 80.
+    /// Where users reach the app: the Pi's address on the users' network, port 80.
     pub listen: SocketAddr,
-    /// The operator page: the Pi's Ethernet address, or 127.0.0.1 (SSH tunnel).
-    /// Never the AP address.
+    /// The operator page: 127.0.0.1 (SSH tunnel), or an address on a network
+    /// only operators reach. Never the users' address, never 0.0.0.0.
     pub operator_listen: SocketAddr,
     /// omnibot-cmd's socket.
     pub cmd_socket: PathBuf,
@@ -73,8 +73,8 @@ impl Config {
         if self.listen.port() == self.operator_listen.port() && self.listen.ip() == self.operator_listen.ip() {
             bail!("the operator page needs its own listener");
         }
-        if self.operator_listen.ip() == self.listen.ip() {
-            bail!("operator_listen must not be on the phones' network (use the Ethernet address or 127.0.0.1)");
+        if self.operator_listen.ip() == self.listen.ip() || self.operator_listen.ip().is_unspecified() {
+            bail!("operator_listen must not be on the users' network, or on every address (use 127.0.0.1 and an SSH tunnel)");
         }
         if !self.operator_password_hash.starts_with("$argon2") {
             bail!("operator_password_hash: make one with `omnibot-web hash-password`");
@@ -92,5 +92,32 @@ impl Config {
             code_ttl: Duration::from_secs(self.code_ttl_s),
             ..Limits::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EXAMPLE: &str = include_str!("../../../web.example.toml");
+
+    fn with_operator(addr: &str) -> Result<()> {
+        let text = EXAMPLE.replace("\"127.0.0.1:8081\"", &format!("\"{addr}\""));
+        toml::from_str::<Config>(&text)?.validate()
+    }
+
+    #[test]
+    fn the_example_is_valid() {
+        let cfg: Config = toml::from_str(EXAMPLE).unwrap();
+        cfg.validate().unwrap();
+    }
+
+    #[test]
+    fn the_operator_page_is_never_on_the_users_network() {
+        assert!(with_operator("192.168.8.150:8081").is_err(), "the users' address");
+        assert!(with_operator("0.0.0.0:8081").is_err(), "every address");
+        assert!(with_operator("[::]:8081").is_err(), "every address");
+        assert!(with_operator("127.0.0.1:9000").is_ok());
+        assert!(with_operator("10.9.0.1:8081").is_ok(), "an operators-only network");
     }
 }
