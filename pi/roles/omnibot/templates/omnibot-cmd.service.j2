@@ -6,7 +6,10 @@ Wants=omnibot-ap-addr.service
 
 [Service]
 User=botcmd
+# Primary group omnibot: the socket it makes gets that group. botcmd too, for
+# /etc/omnibot/cmd.toml (root:botcmd 0640); Group= alone would drop it.
 Group=omnibot
+SupplementaryGroups=botcmd
 ExecStart=/usr/local/bin/omnibot-cmd --config /etc/omnibot/cmd.toml
 Restart=always
 RestartSec=2

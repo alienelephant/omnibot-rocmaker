@@ -141,14 +141,25 @@
 
 # ----------------------------------------------------------------- checks
 
-- name: omnibot-cmd's socket is there, for botweb only
-  ansible.builtin.stat:
-    path: /run/omnibot/cmd.sock
-  register: sock
-  retries: 10
-  delay: 1
-  until: sock.stat.exists
-  failed_when: not sock.stat.exists or sock.stat.gr_name != 'omnibot' or sock.stat.mode != '0660'
+- name: Check omnibot-cmd
+  block:
+    - name: omnibot-cmd's socket is there, for botweb only
+      ansible.builtin.stat:
+        path: /run/omnibot/cmd.sock
+      register: sock
+      retries: 10
+      delay: 1
+      until: sock.stat.exists
+      failed_when: not sock.stat.exists or sock.stat.gr_name != 'omnibot' or sock.stat.mode != '0660'
+  rescue:
+    - name: Why (omnibot-cmd's last log lines)
+      ansible.builtin.command: journalctl -u omnibot-cmd -n 15 --no-pager -o cat
+      register: cmd_log
+      changed_when: false
+
+    - name: omnibot-cmd isn't up
+      ansible.builtin.fail:
+        msg: "{{ cmd_log.stdout_lines }}"
 
 - name: The app answers on the AP address (a phone's connectivity check)
   ansible.builtin.uri:
