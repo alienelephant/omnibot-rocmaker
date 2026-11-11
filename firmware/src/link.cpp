@@ -29,6 +29,22 @@ static uint8_t join_frame[ROCLINK_FRAME_MAX_LEN];  // the sealed JOIN_REQ, resen
 static int join_len = 0;
 static Stats st;
 static uint32_t last_refusal_log = 0;
+static volatile uint8_t wifi_reason = 0;  // the last disconnect's reason, from the Wi-Fi event task
+static uint32_t last_wifi_log = 0;
+
+// What a Wi-Fi disconnect reason means for a bot that can't join.
+static const char *wifi_hint(uint8_t r) {
+    switch (r) {
+        case 0: return "no attempt finished yet";
+        case WIFI_REASON_NO_AP_FOUND: return "network not found: check WIFI_SSID, and that the Pi's AP is up";
+        case WIFI_REASON_AUTH_FAIL:
+        case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
+        case WIFI_REASON_HANDSHAKE_TIMEOUT: return "refused: check WIFI_PASSWORD (vault_ap_passphrase)";
+        case WIFI_REASON_ASSOC_FAIL:
+        case WIFI_REASON_BEACON_TIMEOUT: return "weak or lost signal";
+        default: return "see the ESP-IDF wifi_err_reason_t list";
+    }
+}
 
 static void halt(const char *what) {
     // Never return into the main loop without persistence: the motors stay
@@ -227,6 +243,8 @@ bool begin(const Callbacks &callbacks) {
                   "",
 #endif
                   WIFI_SSID);
+    WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t info) { wifi_reason = info.wifi_sta_disconnected.reason; },
+                 ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
@@ -244,6 +262,11 @@ void loop() {
         udp.stop();
         udp_open = false;
         Serial.println("[link] Wi-Fi down");
+    }
+    if (!up && now - last_wifi_log >= 5000) {  // never silent while off the network
+        last_wifi_log = now;
+        const uint8_t r = wifi_reason;
+        Serial.printf("[link] no Wi-Fi yet: joining '%s' (last: reason %u, %s)\n", WIFI_SSID, r, wifi_hint(r));
     }
     policy.on_network(udp_open, now);
 

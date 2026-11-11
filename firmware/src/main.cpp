@@ -98,6 +98,9 @@ void setup() {
     pinMode(pins::kLed, OUTPUT);
     digitalWrite(pins::kLed, HIGH);  // off (active low)
     Serial.begin(115200);
+    // A moment for the USB monitor to attach, so the boot lines aren't lost.
+    // Without a host (on battery) this is just a 1.5 s delay, motors asleep.
+    for (const uint32_t t0 = millis(); !Serial && millis() - t0 < 1500;) delay(10);
 
     dc_lock = xSemaphoreCreateMutex();
     static omni::DriveController controller(bot_config());  // starts unauthorized: no session
