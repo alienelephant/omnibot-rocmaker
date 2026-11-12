@@ -9,7 +9,7 @@ Users and bots are on **separate networks**, and the Pi forwards nothing between
 ### Networks
 
 ```mermaid
-flowchart LR
+flowchart TB
     subgraph USERS["Users' network: the router's Wi-Fi"]
         phone["Phones and tablets<br/>(browser)"]
         router["Users' router<br/>DHCP, DNS"]
@@ -28,6 +28,7 @@ flowchart LR
     end
 
     subgraph BOTS["Bots' network: omnibot-link"]
+        direction LR
         bot1["bot 1"]
         bot2["bot 2"]
         bot3["bot 3"]
