@@ -10,9 +10,9 @@ Users and bots are on **separate networks**, and the Pi forwards nothing between
 
 ```mermaid
 flowchart TB
-    subgraph USERS["Users' network: the router's Wi-Fi"]
+    subgraph USERS["Users' network: Wi-Fi jv_testing, WPA3-SAE"]
         phone["Phones and tablets<br/>(browser)"]
-        router["Users' router<br/>DHCP, DNS"]
+        router["Users' router<br/>SSID jv_testing, WPA3-SAE<br/>DHCP, DNS"]
     end
 
     subgraph PI["Raspberry Pi"]
@@ -24,17 +24,17 @@ flowchart TB
         sock[["Unix socket<br/>/run/omnibot/cmd.sock"]]
         cmd["omnibot-cmd<br/>UDP 3335"]
         dhcp["dnsmasq<br/>DHCP only, UDP 67"]
-        wlan0(["wlan0: the Pi's AP<br/>omnibot-link, 10.42.1.1"])
+        wlan0(["wlan0: the Pi's AP<br/>SSID omnibot-link<br/>WPA2-PSK, 2.4 GHz ch 6<br/>10.42.1.1"])
     end
 
-    subgraph BOTS["Bots' network: omnibot-link"]
+    subgraph BOTS["Bots' network: Wi-Fi omnibot-link, WPA2-PSK"]
         direction LR
         bot1["bot 1"]
         bot2["bot 2"]
         bot3["bot 3"]
     end
 
-    phone -- "Wi-Fi" --> router
+    phone -- "Wi-Fi jv_testing" --> router
     router -- "Ethernet" --> eth0
     eth0 -- "HTTP + WebSocket" --> web
     eth0 -- "SSH" --> ssh
@@ -53,6 +53,13 @@ flowchart TB
 
     linkStyle 13,14 stroke:#d33,stroke-width:2px,stroke-dasharray:4
 ```
+
+| Network | Wi-Fi name (SSID) | Security | Served by | Who knows the passphrase |
+|---|---|---|---|---|
+| Users' | `jv_testing` | WPA3-SAE | the users' router; the Pi joins it by Ethernet (`eth0`) | users (on the sign) |
+| Bots' | `omnibot-link` | WPA2-PSK, client isolation | the Pi's built-in radio (`wlan0`), 2.4 GHz channel 6 | only the bots (`secrets.h`) and the Pi (`vault_ap_passphrase`) |
+
+The bots' network uses WPA2 because the Pi's built-in radio can't run WPA3 as an access point. WPA2 is enough here: no user knows that passphrase, and roclink encrypts and authenticates the bot traffic anyway. For WPA3 there too, add a USB adapter with an mt76 driver (see [pi/README.md](pi/README.md#what-you-need)).
 
 | From | Can reach on the Pi | Can't reach |
 |---|---|---|

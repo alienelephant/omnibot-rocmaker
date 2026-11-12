@@ -8,7 +8,7 @@ Ansible for the Raspberry Pi 3 that runs the bots' access point, `omnibot-cmd` a
 |---|---|---|
 | What | the Pi's own access point (`wlan0`) | a separate router; the Pi is on it by Ethernet (`eth0`) |
 | Who | the bots and the Pi | phones and the Pi |
-| Wi-Fi | `omnibot-link`, a passphrase only the bots and the vault know | the router's (WPA3 if it has it, with client isolation) |
+| Wi-Fi | `omnibot-link`, WPA2-PSK, a passphrase only the bots and the vault know | `jv_testing`, WPA3-SAE (the router's; turn on client isolation) |
 | The Pi there | `10.42.1.1`: `omnibot-cmd` | its reserved address on the router: `omnibot-web`, SSH |
 
 | Role | What it does |
