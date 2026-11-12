@@ -1,3 +1,7 @@
+# Original requirements
+
+The brief the project started from, kept as written. The design that answers it is [ARCHITECTURE.md](ARCHITECTURE.md).
+
 A small omdiretional driving robot with 3 N20 micro-dc gear motors, controlled via 2 DRV8833 motor drivers from a seed studio XAIO esp32-s3. 
 
 I need to develop a web app that will allow users to connect/login and remotely control the robots.

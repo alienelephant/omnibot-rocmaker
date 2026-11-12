@@ -184,7 +184,7 @@ Schemas `0x20` (DRIVE), `0x21` (STOP), `0x22` (STATUS). omnibot has its own net,
 - **Motors off by default:** DRV8833 `nSLEEP` is held low at boot, until the session is joined, and on any fault. `nFAULT` is read and reported.
 - **Deadman timer:** if no valid DRIVE arrives for 250 ms, the bot ramps to zero. If none arrives for 1 s, it puts the drivers to sleep. A FreeRTOS task enforces this, independent of the network task, with the task watchdog enabled.
 - **Limits applied in firmware**, whatever arrives: a configured speed cap (`MAX_DUTY`), an acceleration ramp, and normalization so no wheel exceeds 100%.
-- **Kinematics:** a kiwi drive, with wheels at 0°, 120° and 240°: `wheel_i = −sin(θ_i)·vx + cos(θ_i)·vy + R·w`, scaled to the largest wheel speed.
+- **Kinematics:** a kiwi drive, with wheels at 30° (front right), 150° (front left) and 270° (back): `wheel_i = −sin(θ_i)·vx + cos(θ_i)·vy − R·w`, scaled to the largest wheel speed.
 - **No unsigned OTA.** Firmware is updated over USB only. If OTA is wanted later, images must be signed with a key the Pi doesn't hold.
 - **Portable core:** kinematics, limits, deadman logic and message decoding are plain C++ with no Arduino or ESP-IDF calls, unit-tested on the host. Only `hal_*.cpp` touches GPIO, LEDC PWM (20 kHz) and Wi-Fi.
 
