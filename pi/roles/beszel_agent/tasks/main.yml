@@ -26,21 +26,21 @@
 - name: The agent
   when: omnibot_beszel | bool and hub_key.stat.exists
   block:
+    - name: A directory here for it, one per version (also makes .cache)
+      ansible.builtin.file:
+        path: "{{ playbook_dir }}/.cache/beszel-agent-{{ omnibot_beszel_version }}"
+        state: directory
+        mode: "0755"
+      delegate_to: localhost
+      become: false
+      run_once: true
+
     - name: Its release, downloaded here and checked against Beszel's checksums
       ansible.builtin.get_url:
         url: https://github.com/henrygd/beszel/releases/download/v{{ omnibot_beszel_version }}/beszel-agent_linux_arm64.tar.gz
         checksum: sha256:https://github.com/henrygd/beszel/releases/download/v{{ omnibot_beszel_version }}/beszel_{{ omnibot_beszel_version }}_checksums.txt
         dest: "{{ playbook_dir }}/.cache/beszel-agent-{{ omnibot_beszel_version }}-arm64.tar.gz"
         mode: "0644"
-      delegate_to: localhost
-      become: false
-      run_once: true
-
-    - name: Unpacked here, one directory per version
-      ansible.builtin.file:
-        path: "{{ playbook_dir }}/.cache/beszel-agent-{{ omnibot_beszel_version }}"
-        state: directory
-        mode: "0755"
       delegate_to: localhost
       become: false
       run_once: true
