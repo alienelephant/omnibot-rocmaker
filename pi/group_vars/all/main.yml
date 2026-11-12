@@ -65,3 +65,13 @@ omnibot_build: true          # false: deploy what's already in webapp/target
 
 # --- the Pi itself
 omnibot_ssh_keys_only: true  # once your key is confirmed on the Pi
+
+# --- monitoring (optional): an agent for the roclink hub's Beszel
+# (rocbotnet/infra/roclink-hubhost). The hub connects to it; it never connects
+# out, so omnibot runs the same with the hub off or missing. Without the hub's
+# key file (below), the playbook skips the agent with a warning.
+omnibot_beszel: true
+omnibot_beszel_hub: 192.168.8.134       # the only address that may reach the agent
+omnibot_beszel_port: 45876
+omnibot_beszel_version: 0.21.1          # keep with the hub's beszel_image
+omnibot_beszel_hub_key_file: "{{ playbook_dir }}/../../rocbotnet/infra/roclink-hubhost/beszel-hub.pub"

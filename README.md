@@ -20,6 +20,7 @@ flowchart TB
         web["omnibot-web<br/>TCP 80"]
         ssh["SSH, TCP 22<br/>key only"]
         mdns["Avahi, mDNS<br/>UDP 5353"]
+        beszel["Beszel agent<br/>TCP 45876, the hub only<br/>(optional)"]
         op["Operator page<br/>127.0.0.1:8081"]
         sock[["Unix socket<br/>/run/omnibot/cmd.sock"]]
         cmd["omnibot-cmd<br/>UDP 3335"]
@@ -50,6 +51,7 @@ flowchart TB
 
     eth0 -- "UDP 3335: dropped" --x cmd
     wlan0 -- "HTTP, DNS, SSH: dropped" --x web
+    eth0 -- "the roclink hub" --> beszel
 
     linkStyle 13,14 stroke:#d33,stroke-width:2px,stroke-dasharray:4
 ```
@@ -63,7 +65,7 @@ The bots' network uses WPA2 because the Pi's built-in radio can't run WPA3 as an
 
 | From | Can reach on the Pi | Can't reach |
 |---|---|---|
-| The users' network (`eth0`) | `omnibot-web` (TCP 80), SSH (key only, optionally limited to `omnibot_admin_sources`), mDNS, ping | `omnibot-cmd`, the operator page, the bots' network |
+| The users' network (`eth0`) | `omnibot-web` (TCP 80), SSH (key only, optionally limited to `omnibot_admin_sources`), mDNS, ping; the Beszel agent (TCP 45876) from the roclink hub (`192.168.8.134`) only | `omnibot-cmd`, the operator page, the bots' network |
 | The bots' network (`wlan0`) | `omnibot-cmd` (UDP 3335, listed MACs only), DHCP, ping | the web app, DNS, SSH, the operator page, the users' network |
 | Only on the Pi itself | the operator page (`127.0.0.1:8081`, through an SSH tunnel), the Unix socket (`botweb` only) | |
 

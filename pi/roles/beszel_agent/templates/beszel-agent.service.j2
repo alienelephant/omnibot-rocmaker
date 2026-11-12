@@ -1,0 +1,49 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Beszel agent: this Pi's metrics, for the roclink hub's Beszel (optional)
+# Nothing depends on this unit, and it depends on nothing but the network: the
+# hub connects to it, so the hub being off changes nothing here.
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=beszel
+Group=beszel
+# The hub's public key: only it may connect.
+Environment="KEY={{ lookup('file', omnibot_beszel_hub_key_file) }}"
+# The users' network address only: the bots' network never sees it, and the
+# firewall lets in only the hub ({{ omnibot_beszel_hub }}).
+Environment=LISTEN={{ omnibot_web_address }}:{{ omnibot_beszel_port }}
+Environment=DATA_DIR=/var/lib/beszel-agent
+ExecStart=/usr/local/bin/beszel-agent
+Restart=always
+RestartSec=10
+StateDirectory=beszel-agent
+StateDirectoryMode=0700
+
+# Never in omnibot's way: low priority, and capped.
+Nice=10
+IOSchedulingClass=idle
+CPUQuota=20%
+MemoryMax=64M
+
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

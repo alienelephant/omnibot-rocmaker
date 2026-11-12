@@ -1,0 +1,116 @@
+# Beszel's agent, for the roclink hub's Beszel (rocbotnet/infra/roclink-hubhost):
+# the hub connects to it over SSH on omnibot_beszel_port, and the agent lets in
+# only the hub's key. Optional, and never in omnibot's way:
+#
+# - it only listens: with the hub off or gone, it waits, and nothing else cares;
+# - no omnibot unit depends on it, and it runs at low priority, capped;
+# - it's downloaded on this machine and copied over, so the Pi needs no internet;
+# - without the hub's key file, it's skipped with a warning, not a failure;
+# - omnibot_beszel: false removes it.
+
+- name: The hub's key (saved by the hub's playbook, --tags beszel)
+  ansible.builtin.stat:
+    path: "{{ omnibot_beszel_hub_key_file }}"
+  delegate_to: localhost
+  become: false
+  register: hub_key
+
+- name: No hub key, so no agent
+  ansible.builtin.debug:
+    msg: >-
+      Skipping the Beszel agent: {{ omnibot_beszel_hub_key_file }} isn't there. Run
+      rocbotnet/infra/roclink-hubhost's site.yml --tags beszel to make it, then this
+      playbook with --tags beszel. omnibot doesn't need it.
+  when: omnibot_beszel | bool and not hub_key.stat.exists
+
+- name: The agent
+  when: omnibot_beszel | bool and hub_key.stat.exists
+  block:
+    - name: Its release, downloaded here and checked against Beszel's checksums
+      ansible.builtin.get_url:
+        url: https://github.com/henrygd/beszel/releases/download/v{{ omnibot_beszel_version }}/beszel-agent_linux_arm64.tar.gz
+        checksum: sha256:https://github.com/henrygd/beszel/releases/download/v{{ omnibot_beszel_version }}/beszel_{{ omnibot_beszel_version }}_checksums.txt
+        dest: "{{ playbook_dir }}/.cache/beszel-agent-{{ omnibot_beszel_version }}-arm64.tar.gz"
+        mode: "0644"
+      delegate_to: localhost
+      become: false
+      run_once: true
+
+    - name: Unpacked here, one directory per version
+      ansible.builtin.file:
+        path: "{{ playbook_dir }}/.cache/beszel-agent-{{ omnibot_beszel_version }}"
+        state: directory
+        mode: "0755"
+      delegate_to: localhost
+      become: false
+      run_once: true
+
+    - name: Unpacked
+      ansible.builtin.unarchive:
+        src: "{{ playbook_dir }}/.cache/beszel-agent-{{ omnibot_beszel_version }}-arm64.tar.gz"
+        dest: "{{ playbook_dir }}/.cache/beszel-agent-{{ omnibot_beszel_version }}"
+        include: [beszel-agent]
+        creates: "{{ playbook_dir }}/.cache/beszel-agent-{{ omnibot_beszel_version }}/beszel-agent"
+      delegate_to: localhost
+      become: false
+      run_once: true
+
+    - name: System user
+      ansible.builtin.user:
+        name: beszel
+        system: true
+        shell: /usr/sbin/nologin
+        create_home: false
+
+    - name: Installed
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/.cache/beszel-agent-{{ omnibot_beszel_version }}/beszel-agent"
+        dest: /usr/local/bin/beszel-agent
+        mode: "0755"
+      notify: Restart beszel-agent
+
+    - name: Service
+      ansible.builtin.template:
+        src: beszel-agent.service.j2
+        dest: /etc/systemd/system/beszel-agent.service
+        mode: "0644"
+      notify: Restart beszel-agent
+
+    - name: Enabled and running
+      ansible.builtin.systemd:
+        name: beszel-agent
+        enabled: true
+        state: started
+        daemon_reload: true
+
+    - name: Apply changes now
+      ansible.builtin.meta: flush_handlers
+
+    - name: It listens on the users' network address only
+      ansible.builtin.shell: ss -Hltn 'sport = :{{ omnibot_beszel_port }}' | awk '{print $4}' | sort -u | xargs
+      register: agent_listening
+      changed_when: false
+      retries: 5
+      delay: 1
+      until: agent_listening.stdout | length > 0
+      failed_when: agent_listening.stdout != omnibot_web_address ~ ':' ~ omnibot_beszel_port
+
+    - name: In Beszel
+      ansible.builtin.debug:
+        msg: "Beszel (https://{{ omnibot_beszel_hub }}:8443/): Add System, name {{ inventory_hostname }}, host {{ omnibot_web_address }}, port {{ omnibot_beszel_port }}"
+
+- name: Removed (omnibot_beszel is false)
+  when: not omnibot_beszel | bool
+  block:
+    - name: Stopped and disabled
+      ansible.builtin.systemd:
+        name: beszel-agent
+        state: stopped
+        enabled: false
+      failed_when: false  # not installed
+
+    - name: Its files gone
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: [/etc/systemd/system/beszel-agent.service, /usr/local/bin/beszel-agent, /var/lib/beszel-agent]

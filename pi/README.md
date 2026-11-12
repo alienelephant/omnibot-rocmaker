@@ -16,6 +16,7 @@ Ansible for the Raspberry Pi 3 that runs the bots' access point, `omnibot-cmd` a
 | `pi_base` | Checks for 64-bit Raspberry Pi OS with glibc ≥ 2.34, installs hostapd, dnsmasq and nftables, sets SSH to key-only (only if your key is already on the Pi), keeps Avahi off the bots' network |
 | `omnibot_ap` | The bots' access point (client isolation, DHCP, no DNS), checks on the users' side, no IP forwarding, and the firewall for both networks |
 | `omnibot` | Builds both services on this machine for the Pi. Installs them as users `botcmd` and `botweb`, writes the keys and configs, hardens the systemd units, and checks the result, including that each service listens only on its own network |
+| `beszel_agent` | Optional: an agent for the roclink hub's Beszel. The hub connects to it, so omnibot runs the same without the hub; skipped with a warning when the hub's key (`rocbotnet/infra/roclink-hubhost/beszel-hub.pub`) isn't there |
 
 ## What you need
 
@@ -66,6 +67,7 @@ The Pi's built-in radio runs the bots' network as WPA2, which is all it can do a
 ```
 ansible-playbook site.yml -K --tags omnibot   # rebuild and redeploy the services
 ansible-playbook site.yml -K --tags ap        # the bots' AP, DHCP and the firewall
+ansible-playbook site.yml -K --tags beszel    # the Beszel agent
 ```
 
 - **Users:** join the router's Wi-Fi, then open `http://<the Pi's address>/`, or `http://<the Pi's hostname>.local/`. A sign with two QR codes helps:
@@ -78,6 +80,7 @@ ansible-playbook site.yml -K --tags ap        # the bots' AP, DHCP and the firew
   ```
   then open `http://127.0.0.1:8081/`.
 - **Logs:** `journalctl -u omnibot-cmd -u omnibot-web -f`. **The AP:** `sudo omnibot-ap-check`.
+- **Monitoring (optional):** the playbook installs a Beszel agent for the roclink hub. In Beszel (`https://192.168.8.134:8443/`), **Add System**: host `<the Pi's address>`, port `45876`. The agent only listens; with the hub off or gone it waits, and no omnibot service depends on it. It runs at low priority, capped at 20% CPU and 64 MB. Set `omnibot_beszel: false` to remove it.
 
 ## What the firewall allows
 
@@ -92,6 +95,7 @@ ansible-playbook site.yml -K --tags ap        # the bots' AP, DHCP and the firew
 |---|---|
 | TCP 80, omnibot-web | everyone |
 | SSH (key only) | everyone, or only `omnibot_admin_sources` when set |
+| TCP 45876, the Beszel agent | the roclink hub (`omnibot_beszel_hub`) only, when `omnibot_beszel` is on |
 | DHCP replies, mDNS, ping, ICMPv6 | everyone |
 | any other TCP | reset at once, so phones' apps fail fast instead of hanging |
 | anything else, including UDP 3335 | dropped |

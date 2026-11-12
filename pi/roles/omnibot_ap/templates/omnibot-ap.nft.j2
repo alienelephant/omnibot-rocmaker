@@ -6,7 +6,7 @@
 #         from the bots only. No DNS, no web app, no SSH.
 {% if omnibot_user_firewall %}
 #   users ({{ omnibot_user_iface }}, the router's network): the web app (TCP {{ omnibot_web_port }}), SSH,
-#         mDNS, DHCP replies, ping. Never omnibot-cmd.
+#         mDNS, DHCP replies, ping{% if omnibot_beszel | bool %}, and the Beszel agent from the hub only{% endif %}. Never omnibot-cmd.
 {% endif %}
 #
 # Only this table is touched, so other nftables rules stay as they are; a drop
@@ -75,6 +75,9 @@ table inet omnibot_ap {
 {% endif %}
 {% else %}
         tcp dport 22 accept comment "SSH (key only)"
+{% endif %}
+{% if omnibot_beszel | bool %}
+        tcp dport {{ omnibot_beszel_port }} ip saddr {{ omnibot_beszel_hub }} accept comment "Beszel agent: the roclink hub only"
 {% endif %}
         udp dport 68 accept comment "DHCP replies (the Pi's own address)"
         udp dport 5353 accept comment "mDNS"
