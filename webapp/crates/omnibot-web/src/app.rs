@@ -100,7 +100,10 @@ impl App {
         }
     }
 
-    /// Leases that ended: their bots stop.
+    /// Leases that ended: their bots stop. Call it with the registry still
+    /// locked from ending them: a session sends DRIVE only under that lock and
+    /// only with a live lease, so no DRIVE can reach omnibot-cmd after this
+    /// STOP (a DRIVE cancels a STOP still being retried).
     pub fn ended(&self, ended: Vec<(u8, EndReason)>) {
         for (bot, why) in ended {
             log::info!("bot {bot}: lease ended ({why:?})");
@@ -110,8 +113,19 @@ impl App {
 
     /// Ends idle and over-time leases. Call every second.
     pub fn expire(&self) {
-        let ended = self.reg().expire(Instant::now());
+        let mut reg = self.reg();
+        let ended = reg.expire(Instant::now());
         self.ended(ended);
+    }
+
+    /// The operator's STOP ALL: every session ends, then every bot stops,
+    /// leased or not. The drive pages see their lease end within half a second.
+    pub fn stop_all(&self) {
+        let mut reg = self.reg();
+        let ended = reg.op_end_all(Instant::now());
+        log::warn!("operator: STOP ALL ({} session(s) ended)", ended.len());
+        self.ended(ended.into_iter().map(|b| (b, EndReason::Operator)).collect());
+        self.send(WebMsg::StopAll);
     }
 }
 
@@ -276,10 +290,14 @@ async fn api_claim(State(app): State<Arc<App>>, headers: HeaderMap, Json(req): J
         return json_error(StatusCode::BAD_REQUEST, "the code is 6 digits");
     }
     let current = cookie_token(&headers);
-    let result = app.reg().claim(req.bot, &req.code, current.as_deref(), Instant::now());
+    let mut reg = app.reg();
+    let result = reg.claim(req.bot, &req.code, current.as_deref(), Instant::now());
+    if let Ok((_, ended)) = &result {
+        app.ended(ended.clone());
+    }
+    drop(reg);
     match result {
-        Ok((token, ended)) => {
-            app.ended(ended);
+        Ok((token, _)) => {
             log::info!("bot {}: claimed", req.bot);
             let cookie = format!("{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/");
             ([(header::SET_COOKIE, cookie)], Json(serde_json::json!({ "ok": true }))).into_response()
@@ -297,8 +315,8 @@ async fn api_release(State(app): State<Arc<App>>, headers: HeaderMap) -> Respons
         return json_error(StatusCode::FORBIDDEN, "bad origin");
     }
     if let Some(token) = cookie_token(&headers) {
-        let released = app.reg().release(&token, Instant::now());
-        if let Some(bot) = released {
+        let mut reg = app.reg();
+        if let Some(bot) = reg.release(&token, Instant::now()) {
             app.ended(vec![(bot, EndReason::Released)]);
         }
     }
@@ -332,6 +350,35 @@ pub fn ws_input(data: &[u8]) -> Option<WsIn> {
     }
 }
 
+enum Input {
+    Ok,
+    LeaseGone,
+    Bad,
+}
+
+/// One message from the drive page. The lease is checked and the message
+/// sent under one lock, so a lease that ends (STOP ALL, End turn, idle) is
+/// never followed by a DRIVE from it.
+fn on_input(app: &App, token: &str, bot: u8, data: &[u8], last_drive: &mut Option<Instant>) -> Input {
+    let now = Instant::now();
+    let mut reg = app.reg();
+    if reg.touch(token, now) != Some(bot) {
+        return Input::LeaseGone;
+    }
+    match ws_input(data) {
+        Some(WsIn::Drive(drive)) => {
+            if !last_drive.is_some_and(|t| now.duration_since(t) < WS_MIN_INTERVAL) {
+                *last_drive = Some(now);
+                app.send(WebMsg::Drive { bot, drive });
+            }
+        }
+        Some(WsIn::Stop) => app.send(WebMsg::Stop { bot }),
+        None => return Input::Bad,
+    }
+    drop(reg);
+    Input::Ok
+}
+
 /// One drive page. Only the lease holder gets here, and only DRIVE and STOP
 /// for its own bot leave it. Closing the page stops the bot (the lease stays
 /// until it goes idle, so a reload doesn't lose the bot).
@@ -360,20 +407,13 @@ async fn drive_session(app: Arc<App>, token: String, bot: u8, mut sock: WebSocke
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
                     _ => break, // closed, an error, or text: we only speak binary
                 };
-                let now = Instant::now();
-                if app.reg().touch(&token, now) != Some(bot) {
-                    break; // the lease is gone
-                }
-                match ws_input(&data) {
-                    Some(WsIn::Drive(drive)) => {
-                        if last_drive.is_some_and(|t| now.duration_since(t) < WS_MIN_INTERVAL) {
-                            continue;
-                        }
-                        last_drive = Some(now);
-                        app.send(WebMsg::Drive { bot, drive });
+                match on_input(&app, &token, bot, &data, &mut last_drive) {
+                    Input::Ok => {}
+                    Input::LeaseGone => {
+                        let _ = sock.send(Message::Binary(vec![WS_LEASE_ENDED, 0].into())).await;
+                        break;
                     }
-                    Some(WsIn::Stop) => app.send(WebMsg::Stop { bot }),
-                    None => break,
+                    Input::Bad => break,
                 }
             }
             e = events.recv() => match e {
@@ -489,10 +529,12 @@ async fn op_regenerate(State(app): State<Arc<App>>, Json(req): Json<BotReq>) -> 
 }
 
 async fn op_end(State(app): State<Arc<App>>, Json(req): Json<BotReq>) -> Response {
-    let ended = app.reg().op_end(req.bot, Instant::now());
+    let mut reg = app.reg();
+    let ended = reg.op_end(req.bot, Instant::now());
     if ended {
         app.ended(vec![(req.bot, EndReason::Operator)]);
     }
+    drop(reg);
     Json(serde_json::json!({ "ok": ended })).into_response()
 }
 
@@ -502,12 +544,46 @@ async fn op_unlock(State(app): State<Arc<App>>, Json(req): Json<BotReq>) -> Resp
 }
 
 async fn op_stop_all(State(app): State<Arc<App>>) -> Response {
-    log::warn!("operator: STOP ALL");
-    app.send(WebMsg::StopAll);
+    app.stop_all();
     Json(serde_json::json!({ "ok": true })).into_response()
 }
 
 /// A registry with the OS random generator, for main.
 pub fn new_registry(bots: &[(u8, String)], limits: crate::registry::Limits) -> Registry {
     Registry::new(bots, limits, os_rng(), Instant::now())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::registry::Limits;
+
+    #[test]
+    fn stop_all_ends_every_session_and_their_drives() {
+        let (tx, mut rx) = mpsc::channel(64);
+        let mut reg = new_registry(&[(1, "Red".into()), (2, "Blue".into())], Limits::default());
+        reg.set_online(1, true);
+        reg.set_online(2, true);
+        let app = App::new(reg, tx, String::new());
+        let claim = |id: u8| {
+            let code = app.reg().op_views(Instant::now()).into_iter().find(|v| v.id == id).unwrap().code;
+            app.reg().claim(id, &code, None, Instant::now()).unwrap().0
+        };
+        let (a, b) = (claim(1), claim(2));
+        let drive = [10u8, 0, 0];
+        assert!(matches!(on_input(&app, &a, 1, &drive, &mut None), Input::Ok));
+        assert!(matches!(rx.try_recv(), Ok(WebMsg::Drive { bot: 1, .. })));
+
+        app.stop_all();
+        let sent: Vec<WebMsg> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert!(matches!(sent[..], [WebMsg::Stop { bot: 1 }, WebMsg::Stop { bot: 2 }, WebMsg::StopAll]), "{sent:?}");
+        let reg = app.reg();
+        assert_eq!((reg.validate(&a), reg.validate(&b)), (None, None));
+        drop(reg);
+
+        // The phones keep sending: nothing more reaches omnibot-cmd, and their pages are told.
+        assert!(matches!(on_input(&app, &a, 1, &drive, &mut None), Input::LeaseGone));
+        assert!(matches!(on_input(&app, &b, 2, &drive, &mut None), Input::LeaseGone));
+        assert!(rx.try_recv().is_err());
+    }
 }

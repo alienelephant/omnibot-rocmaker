@@ -365,6 +365,12 @@ impl Registry {
         self.end_lease(id, now)
     }
 
+    /// STOP ALL: every lease ends. Returns the bots that had one.
+    pub fn op_end_all(&mut self, now: Instant) -> Vec<u8> {
+        let ids: Vec<u8> = self.bots.iter().map(|b| b.id).collect();
+        ids.into_iter().filter(|&id| self.end_lease(id, now)).collect()
+    }
+
     pub fn op_regenerate(&mut self, id: u8, now: Instant) -> bool {
         if self.bot(id).is_none() {
             return false;
@@ -546,6 +552,19 @@ mod tests {
         let c = code(&r, 2);
         assert!(r.op_regenerate(2, t));
         assert_ne!(code(&r, 2), c);
+    }
+
+    #[test]
+    fn end_all() {
+        let t = Instant::now();
+        let mut r = reg(t);
+        assert!(r.op_end_all(t).is_empty());
+        let (a, _) = r.claim(1, &code(&r, 1), None, t).unwrap();
+        let (b, _) = r.claim(2, &code(&r, 2), None, t).unwrap();
+        assert_eq!(r.op_end_all(t), vec![1, 2]);
+        assert_eq!((r.validate(&a), r.validate(&b)), (None, None));
+        assert!(r.op_end_all(t).is_empty());
+        r.check();
     }
 
     #[test]
