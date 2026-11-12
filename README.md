@@ -206,6 +206,7 @@ All grounds must be common. On the bench, power the XIAO from USB *or* the 5V pi
 | Check the wiring (no network) | `cd firmware && pio run -e xiao_bench -t upload && pio device monitor -e xiao_bench` | [`firmware/platformio.ini`](firmware/platformio.ini) |
 | Flash a bot | `cd firmware && pio run -e bot1 -t upload` (`bot2`, `bot3`) | Wi-Fi and keys in `firmware/include/secrets.h` |
 | Set up the Pi | `cd pi && ansible-playbook site.yml -K` | [pi/README.md](pi/README.md) |
-| Run the tests | `cd firmware && pio test -e native`; `cd webapp && cargo test` | |
+| Run the tests | `cd firmware && pio test -e native`; `cd webapp && cargo test` | `cargo test` includes a short smoke run of the fuzz targets |
+| Fuzz the web app | `cd webapp/fuzz && cargo +nightly fuzz run api` (or `ws`) | [`webapp/fuzz/Cargo.toml`](webapp/fuzz/Cargo.toml); needs `cargo install cargo-fuzz` |
 
 This repository expects [rocbotnet](../rocbotnet) checked out next to it (`../rocbotnet`), for the roclink library.

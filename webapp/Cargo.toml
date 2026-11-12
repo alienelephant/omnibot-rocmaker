@@ -1,9 +1,11 @@
 # omnibot's Pi side (docs/ARCHITECTURE.md): the command service (omnibot-cmd),
 # the shared message formats (omnibot-proto), and roclink through a narrow C
-# shim (roclink). The web app (omnibot-web) joins later.
+# shim (roclink), and the web app (omnibot-web). fuzz/ is its own workspace
+# (cargo +nightly fuzz run api), so libFuzzer stays out of these builds.
 [workspace]
 resolver = "2"
 members = ["crates/roclink", "crates/omnibot-proto", "crates/omnibot-cmd", "crates/omnibot-web"]
+exclude = ["fuzz"]
 
 [workspace.package]
 edition = "2021"

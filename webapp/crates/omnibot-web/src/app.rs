@@ -14,13 +14,12 @@ use crate::registry::{os_rng, ClaimError, EndReason, Registry};
 use axum::body::Body;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Request, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, MethodRouter};
 use axum::{Json, Router};
 use base64::Engine;
-use futures_util::{SinkExt, StreamExt};
 use omnibot_proto::bot::Drive;
 use omnibot_proto::ipc::{CmdMsg, WebMsg};
 use serde::Deserialize;
@@ -167,32 +166,92 @@ async fn security_headers(req: Request, next: Next) -> Response {
 
 // ----------------------------------------------------------------- user app
 
-pub fn user_router(app: Arc<App>) -> Router {
-    Router::new()
-        .route("/", get(|| async { text("text/html; charset=utf-8", INDEX_HTML) }))
-        .route("/drive", get(|| async { text("text/html; charset=utf-8", DRIVE_HTML) }))
-        .route("/app.js", get(|| async { text("text/javascript; charset=utf-8", APP_JS) }))
-        .route("/drive.js", get(|| async { text("text/javascript; charset=utf-8", DRIVE_JS) }))
-        .route("/style.css", get(|| async { text("text/css; charset=utf-8", STYLE_CSS) }))
-        .route("/api/bots", get(api_bots))
-        .route("/api/claim", post(api_claim))
-        .route("/api/release", post(api_release))
-        .route("/ws/drive", get(ws_drive))
-        // OS connectivity checks: answer "online", so phones keep using this
-        // Wi-Fi instead of switching to mobile data (section 3.2).
-        .route("/hotspot-detect.html", get(apple_success))
-        .route("/library/test/success.html", get(apple_success))
-        .route("/generate_204", get(|| async { StatusCode::NO_CONTENT }))
-        .route("/gen_204", get(|| async { StatusCode::NO_CONTENT }))
-        .route("/connecttest.txt", get(|| async { text("text/plain", "Microsoft Connect Test") }))
-        .route("/ncsi.txt", get(|| async { text("text/plain", "Microsoft NCSI") }))
-        .fallback(|| async { Redirect::to("/") })
-        .layer(middleware::from_fn(security_headers))
-        .with_state(app)
+const HTML: &str = "text/html; charset=utf-8";
+const JS: &str = "text/javascript; charset=utf-8";
+const CSS: &str = "text/css; charset=utf-8";
+const APPLE_SUCCESS: &str = "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>";
+
+/// Fixed responses, `(path, content type, body)`: the pages and their files,
+/// and the OS connectivity checks, answered "online" so phones keep using this
+/// Wi-Fi instead of switching to mobile data (section 3.2).
+pub static ASSETS: &[(&str, &str, &str)] = &[
+    ("/", HTML, INDEX_HTML),
+    ("/drive", HTML, DRIVE_HTML),
+    ("/app.js", JS, APP_JS),
+    ("/drive.js", JS, DRIVE_JS),
+    ("/style.css", CSS, STYLE_CSS),
+    ("/hotspot-detect.html", "text/html", APPLE_SUCCESS),
+    ("/library/test/success.html", "text/html", APPLE_SUCCESS),
+    ("/connecttest.txt", "text/plain", "Microsoft Connect Test"),
+    ("/ncsi.txt", "text/plain", "Microsoft NCSI"),
+];
+/// Android's connectivity checks: 204, no body.
+pub static NO_CONTENT: &[&str] = &["/generate_204", "/gen_204"];
+
+/// A JSON body a route takes: its serde type, and in fuzz builds a generator
+/// that makes arbitrary values of that type.
+#[derive(Clone, Copy)]
+pub struct JsonBody {
+    pub type_name: &'static str,
+    /// An arbitrary value of the type, serialized: the fuzzer's typed payload.
+    #[cfg(any(test, feature = "fuzz"))]
+    pub sample: fn(&mut arbitrary::Unstructured) -> arbitrary::Result<Vec<u8>>,
 }
 
-async fn apple_success() -> Response {
-    text("text/html", "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>")
+#[cfg(any(test, feature = "fuzz"))]
+fn sample<T: for<'a> arbitrary::Arbitrary<'a> + serde::Serialize>(u: &mut arbitrary::Unstructured) -> arbitrary::Result<Vec<u8>> {
+    Ok(serde_json::to_vec(&T::arbitrary(u)?).expect("a request type serializes"))
+}
+
+macro_rules! json_body {
+    ($t:ty) => {
+        Some(JsonBody {
+            type_name: stringify!($t),
+            #[cfg(any(test, feature = "fuzz"))]
+            sample: sample::<$t>,
+        })
+    };
+}
+
+/// One route of the users' API. The router is built from [`USER_API`], and
+/// the fuzzer (`fuzz.rs`, `fuzz/`) drives every entry of it, so a new route is
+/// fuzzed as soon as it's listed here.
+pub struct ApiRoute {
+    pub method: Method,
+    pub path: &'static str,
+    pub body: Option<JsonBody>,
+    /// Every status the route may answer, axum's own rejections included.
+    pub statuses: &'static [u16],
+    handler: fn() -> MethodRouter<Arc<App>>,
+}
+
+pub static USER_API: &[ApiRoute] = &[
+    ApiRoute { method: Method::GET, path: "/api/bots", body: None, statuses: &[200], handler: || get(api_bots) },
+    ApiRoute {
+        method: Method::POST,
+        path: "/api/claim",
+        body: json_body!(ClaimReq),
+        // ours: 200 400 403 404 409 429 503; axum's JSON rejections: 400 413 415 422
+        statuses: &[200, 400, 403, 404, 409, 413, 415, 422, 429, 503],
+        handler: || post(api_claim),
+    },
+    ApiRoute { method: Method::POST, path: "/api/release", body: None, statuses: &[200, 403], handler: || post(api_release) },
+    // Without a real upgrade (as in the fuzzer) axum refuses before our checks: 400, 405, 426.
+    ApiRoute { method: Method::GET, path: "/ws/drive", body: None, statuses: &[400, 401, 403, 405, 426], handler: || get(ws_drive) },
+];
+
+pub fn user_router(app: Arc<App>) -> Router {
+    let mut r = Router::new();
+    for &(path, ct, body) in ASSETS {
+        r = r.route(path, get(move || async move { text(ct, body) }));
+    }
+    for &path in NO_CONTENT {
+        r = r.route(path, get(|| async { StatusCode::NO_CONTENT }));
+    }
+    for api in USER_API {
+        r = r.route(api.path, (api.handler)());
+    }
+    r.fallback(|| async { Redirect::to("/") }).layer(middleware::from_fn(security_headers)).with_state(app)
 }
 
 async fn api_bots(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
@@ -200,11 +259,13 @@ async fn api_bots(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     Json(app.reg().views(token.as_deref())).into_response()
 }
 
-#[derive(Deserialize)]
+/// POST /api/claim: a bot and its one-time code.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(any(test, feature = "fuzz"), derive(arbitrary::Arbitrary, serde::Serialize))]
 #[serde(deny_unknown_fields)]
-struct ClaimReq {
-    bot: u8,
-    code: String,
+pub struct ClaimReq {
+    pub bot: u8,
+    pub code: String,
 }
 
 async fn api_claim(State(app): State<Arc<App>>, headers: HeaderMap, Json(req): Json<ClaimReq>) -> Response {
@@ -254,11 +315,27 @@ async fn ws_drive(State(app): State<Arc<App>>, headers: HeaderMap, ws: WebSocket
     ws.max_message_size(64).max_frame_size(64).on_upgrade(move |sock| drive_session(app, token, bot, sock))
 }
 
+/// A message from the drive page.
+#[derive(Debug)]
+pub enum WsIn {
+    Drive(Drive),
+    Stop,
+}
+
+/// The drive page's binary messages: a 3-byte DRIVE (vx vy w, each within
+/// ±100) or a 1-byte STOP. Anything else (None) ends the session.
+pub fn ws_input(data: &[u8]) -> Option<WsIn> {
+    match *data {
+        [vx, vy, w] => Drive::checked(vx as i8, vy as i8, w as i8).map(WsIn::Drive),
+        [WS_STOP] => Some(WsIn::Stop),
+        _ => None,
+    }
+}
+
 /// One drive page. Only the lease holder gets here, and only DRIVE and STOP
 /// for its own bot leave it. Closing the page stops the bot (the lease stays
 /// until it goes idle, so a reload doesn't lose the bot).
-async fn drive_session(app: Arc<App>, token: String, bot: u8, sock: WebSocket) {
-    let (mut tx, mut rx) = sock.split();
+async fn drive_session(app: Arc<App>, token: String, bot: u8, mut sock: WebSocket) {
     let mut events = app.events.subscribe();
     let mut hello = vec![vec![WS_HELLO, bot]];
     {
@@ -269,7 +346,7 @@ async fn drive_session(app: Arc<App>, token: String, bot: u8, sock: WebSocket) {
         }
     }
     for m in hello {
-        if tx.send(Message::Binary(m.into())).await.is_err() {
+        if sock.send(Message::Binary(m.into())).await.is_err() {
             return;
         }
     }
@@ -277,7 +354,7 @@ async fn drive_session(app: Arc<App>, token: String, bot: u8, sock: WebSocket) {
     let mut last_drive: Option<Instant> = None;
     loop {
         tokio::select! {
-            m = rx.next() => {
+            m = sock.recv() => {
                 let data = match m {
                     Some(Ok(Message::Binary(b))) => b,
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
@@ -287,22 +364,21 @@ async fn drive_session(app: Arc<App>, token: String, bot: u8, sock: WebSocket) {
                 if app.reg().touch(&token, now) != Some(bot) {
                     break; // the lease is gone
                 }
-                match data.as_ref() {
-                    [vx, vy, w] => {
-                        let Some(drive) = Drive::checked(*vx as i8, *vy as i8, *w as i8) else { break };
+                match ws_input(&data) {
+                    Some(WsIn::Drive(drive)) => {
                         if last_drive.is_some_and(|t| now.duration_since(t) < WS_MIN_INTERVAL) {
                             continue;
                         }
                         last_drive = Some(now);
                         app.send(WebMsg::Drive { bot, drive });
                     }
-                    [WS_STOP] => app.send(WebMsg::Stop { bot }),
-                    _ => break,
+                    Some(WsIn::Stop) => app.send(WebMsg::Stop { bot }),
+                    None => break,
                 }
             }
             e = events.recv() => match e {
                 Ok((b, msg)) if b == bot => {
-                    if tx.send(Message::Binary(msg.encode().into())).await.is_err() {
+                    if sock.send(Message::Binary(msg.encode().into())).await.is_err() {
                         break;
                     }
                 }
@@ -311,23 +387,23 @@ async fn drive_session(app: Arc<App>, token: String, bot: u8, sock: WebSocket) {
             },
             _ = check.tick() => {
                 if app.reg().validate(&token) != Some(bot) {
-                    let _ = tx.send(Message::Binary(vec![WS_LEASE_ENDED, 0].into())).await;
+                    let _ = sock.send(Message::Binary(vec![WS_LEASE_ENDED, 0].into())).await;
                     break;
                 }
             }
         }
     }
     app.send(WebMsg::Stop { bot });
-    let _ = tx.close().await;
+    let _ = sock.send(Message::Close(None)).await;
 }
 
 // ------------------------------------------------------------------ operator
 
 pub fn operator_router(app: Arc<App>) -> Router {
     Router::new()
-        .route("/", get(|| async { text("text/html; charset=utf-8", OPERATOR_HTML) }))
-        .route("/operator.js", get(|| async { text("text/javascript; charset=utf-8", OPERATOR_JS) }))
-        .route("/style.css", get(|| async { text("text/css; charset=utf-8", STYLE_CSS) }))
+        .route("/", get(|| async { text(HTML, OPERATOR_HTML) }))
+        .route("/operator.js", get(|| async { text(JS, OPERATOR_JS) }))
+        .route("/style.css", get(|| async { text(CSS, STYLE_CSS) }))
         .route("/api/op/bots", get(op_bots))
         .route("/api/op/regenerate", post(op_regenerate))
         .route("/api/op/end", post(op_end))

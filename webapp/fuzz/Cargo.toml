@@ -1,0 +1,39 @@
+# libFuzzer targets for omnibot-web (the users' side). Its own workspace, so
+# the nightly-only fuzzing build never touches the services' builds.
+#
+#   cargo +nightly fuzz run api        # the HTTP API, as request sequences
+#   cargo +nightly fuzz run ws         # the drive page's WebSocket messages
+#
+# The targets' logic is omnibot_web::fuzz (crates/omnibot-web/src/fuzz.rs).
+[package]
+name = "omnibot-web-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+omnibot-web = { path = "../crates/omnibot-web", features = ["fuzz"] }
+
+[[bin]]
+name = "api"
+path = "fuzz_targets/api.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ws"
+path = "fuzz_targets/ws.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1

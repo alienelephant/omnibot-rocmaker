@@ -8,20 +8,30 @@ publish.workspace = true
 
 [dependencies]
 omnibot-proto = { path = "../omnibot-proto" }
-axum = { version = "0.8", features = ["ws"] }
+# Only what the app uses: HTTP/1, JSON bodies, WebSockets (no forms, query
+# strings or tracing).
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "macros", "sync", "signal", "io-util"] }
-futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-toml = "0.8"
+toml = { version = "0.9", default-features = false, features = ["std", "serde", "parse"] }
 log = "0.4"
-env_logger = "0.11"
+env_logger = { version = "0.11", default-features = false }  # RUST_LOG filters; no regex, no colour
 getrandom = "0.2"
 anyhow = "1"
 argon2 = "0.5"
-base64 = "0.22"
+base64 = "0.22"     # already in the tree through axum's WebSockets
+# Fuzzing only (fuzz/, and the smoke test in src/fuzz.rs): derives request
+# bodies from their serde types.
+arbitrary = { version = "1", features = ["derive"], optional = true }
+tower = { version = "0.5", features = ["util"], optional = true }  # calls the router directly
+
+[features]
+fuzz = ["dep:arbitrary", "dep:tower"]
 
 [dev-dependencies]
+arbitrary = { version = "1", features = ["derive"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 omnibot-cmd = { path = "../omnibot-cmd" }
 roclink = { path = "../roclink" }
 tower = { version = "0.5", features = ["util"] }

@@ -10,7 +10,7 @@
 //!   minute; 30 wrong codes in all lock every bot's.
 
 use omnibot_proto::bot::Status;
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
@@ -114,9 +114,10 @@ pub struct OpView {
     pub locked_s: u64,
 }
 
+/// The leases are the only record of sessions: a token is valid while a bot's
+/// lease holds it (at most 16 bots, so a scan is cheap, and it's constant-time).
 pub struct Registry {
     bots: Vec<Bot>,
-    sessions: HashMap<Token, u8>,
     global_fails: VecDeque<Instant>,
     global_locked_until: Option<Instant>,
     limits: Limits,
@@ -143,7 +144,7 @@ impl Registry {
                 locked_until: None,
             })
             .collect();
-        Registry { bots, sessions: HashMap::new(), global_fails: VecDeque::new(), global_locked_until: None, limits, rng }
+        Registry { bots, global_fails: VecDeque::new(), global_locked_until: None, limits, rng }
     }
 
     fn bot(&self, id: u8) -> Option<&Bot> {
@@ -165,11 +166,12 @@ impl Registry {
         }
     }
 
-    /// Ends a bot's lease (and its session), replacing the code.
+    /// Ends a bot's lease (and so its session), replacing the code.
     fn end_lease(&mut self, id: u8, now: Instant) -> bool {
         let Some(b) = self.bot_mut(id) else { return false };
-        let Some(lease) = b.lease.take() else { return false };
-        self.sessions.remove(&lease.token);
+        if b.lease.take().is_none() {
+            return false;
+        }
         self.rotate_code(id, now);
         true
     }
@@ -216,7 +218,7 @@ impl Registry {
         }
 
         let mut ended = Vec::new();
-        if let Some(&other) = current.and_then(|c| self.sessions.get(c)) {
+        if let Some(other) = current.and_then(|c| self.validate(c)) {
             if self.end_lease(other, now) {
                 ended.push((other, EndReason::Replaced));
             }
@@ -225,16 +227,30 @@ impl Registry {
         let b = self.bot_mut(id).expect("found above");
         b.lease = Some(Lease { token: token.clone(), started: now, last_input: now });
         b.fails.clear();
-        self.sessions.insert(token.clone(), id);
         self.rotate_code(id, now); // used: the next one is for whoever comes next
         Ok((token, ended))
     }
 
     /// The bot this token holds a lease on.
     pub fn validate(&self, token: &str) -> Option<u8> {
-        let id = *self.sessions.get(token)?;
-        let b = self.bot(id)?;
-        (b.lease.as_ref()?.token == token).then_some(id)
+        self.bots.iter().find(|b| b.lease.as_ref().is_some_and(|l| code_eq(&l.token, token))).map(|b| b.id)
+    }
+
+    /// The rules every state must keep (checked by the fuzzer and the tests).
+    #[cfg(any(test, feature = "fuzz"))]
+    pub fn check(&self) {
+        let mut tokens: Vec<&str> = self.bots.iter().filter_map(|b| b.lease.as_ref()).map(|l| l.token.as_str()).collect();
+        let leases = tokens.len();
+        tokens.sort_unstable();
+        tokens.dedup();
+        assert_eq!(tokens.len(), leases, "one token holds two leases");
+        for b in &self.bots {
+            assert!(b.code.len() == 6 && b.code.bytes().all(|c| c.is_ascii_digit()), "bot {}: code {:?}", b.id, b.code);
+            if let Some(l) = &b.lease {
+                assert!(l.token.len() == 64 && l.token.bytes().all(|c| c.is_ascii_hexdigit()), "bot {}: token", b.id);
+                assert_eq!(self.validate(&l.token), Some(b.id));
+            }
+        }
     }
 
     /// Input from the lease holder: keeps the lease from going idle.

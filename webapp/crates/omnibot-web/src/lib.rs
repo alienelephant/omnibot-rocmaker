@@ -4,13 +4,14 @@
 //! - [`registry`]: codes, leases and brute-force limits (pure, unit-tested).
 //! - [`app`]: the phones' app and the operator page.
 //! - [`cmdlink`]: the Unix socket to omnibot-cmd.
+//! - `fuzz` (feature `fuzz`, and in tests): the fuzz targets' logic.
 
 pub mod app;
 pub mod cmdlink;
 pub mod config;
+#[cfg(any(test, feature = "fuzz"))]
+pub mod fuzz;
 pub mod registry;
-
-use std::sync::Arc;
 
 /// Runs both listeners and the link to omnibot-cmd until `shutdown`.
 pub async fn run(cfg: config::Config, shutdown: impl std::future::Future<Output = ()> + Send + 'static) -> anyhow::Result<()> {
@@ -38,6 +39,5 @@ pub async fn run(cfg: config::Config, shutdown: impl std::future::Future<Output 
         r = async { op_srv.await } => r?,
         _ = shutdown => log::info!("shutting down"),
     }
-    let _ = Arc::strong_count(&app);
     Ok(())
 }

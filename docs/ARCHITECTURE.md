@@ -116,6 +116,13 @@ The landscape layout is designed for two thumbs:
 
 - All assets are served from the Pi with a strict CSP (`default-src 'self'`), with no inline script and no third-party code.
 - Code entry is a plain form POST protected by `SameSite=Strict` and an `Origin` check.
+- **Fuzzed.** The users' API is one route table (`USER_API` in `app.rs`) that both builds the router and drives the fuzzer (`webapp/fuzz`, libFuzzer). Request bodies come from each route's serde type, and each input is a sequence of requests with chosen methods, hosts, origins, cookies and bodies, including real codes and issued tokens. Every response must:
+  - carry the security headers;
+  - set cookies only `HttpOnly; SameSite=Strict`, and a session only on a successful same-origin claim;
+  - answer with a status the route documents;
+  - never let a cross-origin POST succeed.
+
+  After each step, the registry's invariants must hold, and no HTTP request may ever send a DRIVE. The WebSocket message decoder is a second target.
 - **Operator page:** it lists bots, shows codes, ends leases and stops all bots. It's served on a **separate listener bound to localhost**, reached over an SSH tunnel, with its own password. Never on the users' network: `omnibot-web` refuses an operator address equal to the app's, or a wildcard (`0.0.0.0`, `::`).
 
 ## 4. Link 2: web app ↔ command service
