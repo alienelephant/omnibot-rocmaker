@@ -6,10 +6,60 @@ Each robot is a kiwi drive: three N20 gear motors on omni wheels, run by two DRV
 
 Users and bots are on **separate networks**, and the Pi forwards nothing between them, so a user can't reach a bot except through the two services. Commands are an allow-list (drive, stop), clamped at every hop, and the firmware stops the bot by itself if commands stop arriving.
 
+### Networks
+
+```mermaid
+flowchart LR
+    subgraph USERS["Users' network: the router's Wi-Fi"]
+        phone["Phones and tablets<br/>(browser)"]
+        router["Users' router<br/>DHCP, DNS"]
+    end
+
+    subgraph PI["Raspberry Pi"]
+        eth0(["eth0<br/>reserved address"])
+        web["omnibot-web<br/>TCP 80"]
+        ssh["SSH, TCP 22<br/>key only"]
+        mdns["Avahi, mDNS<br/>UDP 5353"]
+        op["Operator page<br/>127.0.0.1:8081"]
+        sock[["Unix socket<br/>/run/omnibot/cmd.sock"]]
+        cmd["omnibot-cmd<br/>UDP 3335"]
+        dhcp["dnsmasq<br/>DHCP only, UDP 67"]
+        wlan0(["wlan0: the Pi's AP<br/>omnibot-link, 10.42.1.1"])
+    end
+
+    subgraph BOTS["Bots' network: omnibot-link"]
+        bot1["bot 1"]
+        bot2["bot 2"]
+        bot3["bot 3"]
+    end
+
+    phone -- "Wi-Fi" --> router
+    router -- "Ethernet" --> eth0
+    eth0 -- "HTTP + WebSocket" --> web
+    eth0 -- "SSH" --> ssh
+    eth0 -- "name.local" --> mdns
+    ssh -. "ssh -L tunnel" .-> op
+    web -- "fixed 8-byte messages,<br/>peer uid checked" --> sock
+    sock --> cmd
+    cmd -- "roclink session" --> wlan0
+    dhcp -- "addresses for the bots" --> wlan0
+    wlan0 -- "roclink, UDP 3335" --- bot1
+    wlan0 -- "roclink, UDP 3335" --- bot2
+    wlan0 -- "roclink, UDP 3335" --- bot3
+
+    eth0 -- "UDP 3335: dropped" --x cmd
+    wlan0 -- "HTTP, DNS, SSH: dropped" --x web
+
+    linkStyle 13,14 stroke:#d33,stroke-width:2px,stroke-dasharray:4
 ```
- phone ──Wi-Fi──► users' router ──Ethernet──► Raspberry Pi ──the Pi's AP──► robot ×3
-                                              omnibot-web → omnibot-cmd     XIAO ESP32-S3
-```
+
+| From | Can reach on the Pi | Can't reach |
+|---|---|---|
+| The users' network (`eth0`) | `omnibot-web` (TCP 80), SSH (key only, optionally limited to `omnibot_admin_sources`), mDNS, ping | `omnibot-cmd`, the operator page, the bots' network |
+| The bots' network (`wlan0`) | `omnibot-cmd` (UDP 3335, listed MACs only), DHCP, ping | the web app, DNS, SSH, the operator page, the users' network |
+| Only on the Pi itself | the operator page (`127.0.0.1:8081`, through an SSH tunnel), the Unix socket (`botweb` only) | |
+
+The Pi forwards nothing between the two networks. Bots can't reach each other either: the access point isolates its clients.
 
 | Part | Where | Reference |
 |---|---|---|
