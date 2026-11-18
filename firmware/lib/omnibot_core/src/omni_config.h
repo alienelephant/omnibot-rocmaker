@@ -12,6 +12,13 @@ struct Config {
     // Where each wheel sits, in degrees counter-clockwise from the bot's right
     // (+x); the bot's front is +y. The default is a kiwi drive with two wheels
     // at the front corners and one at the back.
+    // 
+    //
+    //
+    //
+    //
+    //
+
     float wheel_angle_deg[kMotors] = {30.0f, 150.0f, 270.0f};
     // Motor wiring polarity: true flips a motor's direction.
     bool invert[kMotors] = {false, false, false};
