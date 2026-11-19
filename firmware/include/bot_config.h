@@ -1,5 +1,7 @@
-// Per-bot calibration: motor polarity and trim, found with the bench build
-// (pio run -e xiao_bench), whose `c` command prints these lines.
+// Per-bot calibration. Polarity: the staging build's motor test runs each motor
+// "forward", which should turn the bot counter-clockwise seen from above; set
+// invert[] for any motor that turns it clockwise. Trim: lower the faster
+// side's trim until the bot drives straight.
 #pragma once
 
 #include "omni_config.h"

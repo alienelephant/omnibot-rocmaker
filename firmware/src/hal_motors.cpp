@@ -1,6 +1,7 @@
 #include "hal_motors.h"
 
 #include <Arduino.h>
+#include <driver/gpio.h>
 #include <math.h>
 
 #include "board_pins.h"
@@ -32,7 +33,7 @@ static void write_motor(int i, float duty) {
 }
 
 void motors_begin() {
-    // Sleep first: some DRV8833 modules pull EEP high on the board.
+    // Sleep first: some DRV8833 modules pull SLEEP high on the board.
     pinMode(pins::kSleep, OUTPUT);
     digitalWrite(pins::kSleep, LOW);
     pinMode(pins::kFault, INPUT_PULLUP);
@@ -63,5 +64,37 @@ void motors_apply(const omni::Outputs &out) {
 }
 
 bool motors_fault() { return digitalRead(pins::kFault) == LOW; }
+
+uint8_t motor_pin(int i) { return (i % 2 == 0) ? pins::kIn1[i / 2] : pins::kIn2[i / 2]; }
+
+void motors_pin_check(PinCheck *out) {
+    constexpr int kPins = omni::kMotors * 2;
+    digitalWrite(pins::kSleep, LOW);  // asleep: the drivers ignore their inputs
+    awake = false;
+    for (int i = 0; i < kPins; i++) {
+        ledcDetach(motor_pin(i));
+        pinMode(motor_pin(i), INPUT_PULLDOWN);
+        out->stuck_low[i] = false;
+        out->bridged_to[i] = -1;
+    }
+    delay(2);
+    for (int i = 0; i < kPins; i++) out->stuck_high[i] = digitalRead(motor_pin(i)) == HIGH;
+
+    for (int i = 0; i < kPins; i++) {
+        const uint8_t p = motor_pin(i);
+        // Output with the input buffer on, so the pad's real level reads back.
+        gpio_set_direction((gpio_num_t)p, GPIO_MODE_INPUT_OUTPUT);
+        gpio_set_level((gpio_num_t)p, 1);
+        delayMicroseconds(200);
+        out->stuck_low[i] = gpio_get_level((gpio_num_t)p) == 0;
+        for (int j = 0; j < kPins; j++) {
+            if (j != i && !out->stuck_high[j] && digitalRead(motor_pin(j)) == HIGH) out->bridged_to[i] = j;
+        }
+        gpio_set_level((gpio_num_t)p, 0);
+        pinMode(p, INPUT_PULLDOWN);
+        delayMicroseconds(200);
+    }
+    motors_begin();  // PWM back, inputs low, drivers asleep
+}
 
 }  // namespace hal

@@ -183,7 +183,7 @@ Schemas `0x20` (DRIVE), `0x21` (STOP), `0x22` (STATUS). omnibot has its own net,
 - **STATUS (up, 8 B):** `version:u8 state:u8 rssi:i8 cmd_age_ms:u8 faults:u8 duty[3]:i8`. A wrong `version` or length means the frame is dropped; a later layout gets a new version.
   - `duty` is what each motor is *actually* driven at, after the cap, ramp and normalization. That's the honest "motor reading" without encoders or current sensing, and it shows the driver when firmware limits are holding the bot back.
   - `state`: booting, joining, idle, driving, deadman, fault.
-  - `faults`: bit 0 = a DRV8833 reports a fault (the shared `ULT` line, §6.1). Other bits are reserved and 0.
+  - `faults`: bit 0 = a DRV8833 reports a fault (the shared `FAULT` line, §6.1). Other bits are reserved and 0.
 
 ## 6. Firmware safety (the last line of defence)
 
@@ -192,24 +192,29 @@ Schemas `0x20` (DRIVE), `0x21` (STOP), `0x22` (STATUS). omnibot has its own net,
 - **Deadman timer:** if no valid DRIVE arrives for 250 ms, the bot ramps to zero. If none arrives for 1 s, it puts the drivers to sleep. A FreeRTOS task enforces this, independent of the network task, with the task watchdog enabled.
 - **Limits applied in firmware**, whatever arrives: a configured speed cap (`MAX_DUTY`), an acceleration ramp, and normalization so no wheel exceeds 100%.
 - **Kinematics:** a kiwi drive, with wheels at 30° (front right), 150° (front left) and 270° (back): `wheel_i = −sin(θ_i)·vx + cos(θ_i)·vy − R·w`, scaled to the largest wheel speed.
-- **No unsigned OTA.** Firmware is updated over USB only. If OTA is wanted later, images must be signed with a key the Pi doesn't hold.
+- **No unsigned OTA.** A bot build has no update path: it changes over USB only. Over the air, only a **staging** board (`src/main_staging.cpp`: the motor test a new board gets over USB) takes an update, once, to become a bot:
+  - it accepts only images signed with the update key (ECDSA P-256 over SHA-256, checked on the board before the boot partition switches). The private key stays on the build machine, never on the Pi; the board holds the public key;
+  - the check is the staging firmware's own, not the ESP32 core's `Update.installSignature()`: in arduino-esp32 3.3.7, `Update.begin()` undoes it, and the core then accepts any image (found on the bench: a tampered image got as far as activation). Tested on hardware: tampered, unsigned and wrong-key images are refused; a signed one boots;
+  - the push (`tools/ota_push.py`) runs from the build machine through an SSH tunnel to the Pi, which opens the HTTP connection to the board on the bots' network. The Pi's firewall needs no new rule, and the Pi never stores the image;
+  - a bot image carries that bot's chain key. It crosses the tunnel encrypted, then the bots' Wi-Fi (WPA2 or WPA3, between the Pi and the board only, `ap_isolate`). Anyone on the bots' network who can decrypt it could read that key, as with any traffic there;
+  - a staging board takes any correctly signed image, including another bot's. Which bot it becomes is the pusher's choice.
 - **Portable core:** kinematics, limits, deadman logic and message decoding are plain C++ with no Arduino or ESP-IDF calls, unit-tested on the host. Only `hal_*.cpp` touches GPIO, LEDC PWM (20 kHz) and Wi-Fi.
 
 ### 6.1 Hardware notes
 
-- **No encoders and no known current sensing.** Cheap DRV8833 breakout boards usually tie the `AISEN`/`BISEN` pins straight to GND. Check the module: if those pins are broken out, you can add sense resistors later. Until then, all speed control is open loop, so wheel speeds differ between motors and drift over a run. A per-motor trim (`TRIM[3]`, set on the bench and stored in flash) corrects straight-line drift.
-- **DRV8833 module pins.** The common breakout's silkscreen cuts off the first letters: **`ULT` is nFAULT** and **`EEP` is nSLEEP**.
-  - `ULT` (nFAULT) is open-drain and active low. It's pulled low on overcurrent, overtemperature or undervoltage. Wire both modules' `ULT` pins together to one GPIO with the internal pull-up (a wired-OR), and read it as "some driver faulted".
-  - `EEP` (nSLEEP): many of these modules pull it high on the board, so **the motors are enabled at power-up unless the firmware acts**. Wire both modules' `EEP` to one GPIO, and drive it low as the firmware's first act. To be safe even before the firmware runs, add a 10 kΩ pull-down if the module's pull-up allows it; check on the bench.
+- **No encoders and no current sensing.** The 12-pin module in use doesn't break out the DRV8833's `AISEN`/`BISEN` pins (cheap breakouts tie them to GND), so all speed control is open loop, so wheel speeds differ between motors and drift over a run. A per-motor trim (`TRIM[3]`, set on the bench and stored in flash) corrects straight-line drift.
+- **DRV8833 module pins.** The module is the common 12-pin breakout: `SLEEP`, `OUT1`–`OUT4`, `FAULT` on one side; `IN1`–`IN4`, `VCC`, `GND` on the other. Channel A is `IN1`/`IN2` → `OUT1`/`OUT2`, channel B `IN3`/`IN4` → `OUT3`/`OUT4`. **`VCC` is the motor supply** (2.7–10.8 V), not a logic supply. (Other breakouts name the same pins `AIN1`/`BIN1`, `EEP`/`ULT` and `VM`.)
+  - `FAULT` (nFAULT) is open-drain and active low. It's pulled low on overcurrent, overtemperature or undervoltage. Wire both modules' `FAULT` pins together to one GPIO with the internal pull-up (a wired-OR), and read it as "some driver faulted".
+  - `SLEEP` (nSLEEP): many of these modules pull it high on the board, so **the drivers are awake at power-up unless the firmware acts**. Wire both modules' `SLEEP` to one GPIO, and drive it low as the firmware's first act. To be safe even before the firmware runs, add a 10 kΩ pull-down if the module's pull-up allows it; check on the bench.
 - **Pin budget on the XIAO ESP32-S3: 8 of its 11 GPIOs.**
 
   | Signal | Board 1 | Board 2 | GPIOs |
   |---|---|---|---|
-  | Motor inputs | AIN1/AIN2 (motor 0), BIN1/BIN2 (motor 1) | AIN1/AIN2 (motor 2); BIN1/BIN2 unconnected (internal pull-downs) or tied to GND | 6 |
-  | `EEP` (nSLEEP) | tied together | | 1 |
-  | `ULT` (nFAULT) | tied together (open-drain wired-OR) | | 1 |
+  | Motor inputs | IN1/IN2 (motor 0), IN3/IN4 (motor 1) | IN1/IN2 (motor 2); IN3/IN4 unconnected (internal pull-downs) or tied to GND | 6 |
+  | `SLEEP` (nSLEEP) | tied together | | 1 |
+  | `FAULT` (nFAULT) | tied together (open-drain wired-OR) | | 1 |
 
-  Keep the motor inputs off the strapping pin GPIO3 (D2), so they stay low through boot; it's fine for `EEP` or `ULT`. The pin map lives in one header (`board_pins.h`), set once the wiring is fixed.
+  Keep the motor inputs off GPIO3 (D2, a strapping pin), GPIO43 (D6, UART0 TX, which the boot ROM drives) and GPIO44 (D7, UART0 RX, which may idle high at reset), so they stay low through boot; those pins are fine for `SLEEP` or `FAULT`. The pin map lives in one header (`board_pins.h`), set once the wiring is fixed.
 
 ## 7. The Pi
 
@@ -251,10 +256,10 @@ The Ansible is in `pi/` (`pi/README.md` is the runbook).
 
 ## 9. Decisions and remaining questions
 
-Decided: one-time server codes; throttle + direction + rotate; Pi 3; no encoders, no current sense, no battery measurement; 3 bots, 3 drivers, one bot each; a separate repository; DRV8833 modules break out nFAULT (`ULT`); users and bots on separate networks (users on a router, by Ethernet to the Pi; the bots on the Pi's own access point).
+Decided: one-time server codes; throttle + direction + rotate; Pi 3; no encoders, no current sense, no battery measurement; 3 bots, 3 drivers, one bot each; a separate repository; DRV8833 modules break out nFAULT (`FAULT`); users and bots on separate networks (users on a router, by Ethernet to the Pi; the bots on the Pi's own access point).
 
 Still open, none of it blocking the start:
 1. Maximum drive time per lease (default 10 min).
-2. The firmware pin map, and whether the modules pull `EEP` (nSLEEP) high on the board (§6.1).
+2. The firmware pin map, and whether the modules pull `SLEEP` (nSLEEP) high on the board (§6.1).
 3. ~~The roclink net id, UDP port and schema numbers~~: net `0x4F`, port 3335, schemas `0x20`–`0x22` (§5.1, §5.4).
 4. Whether `omnibot-cmd` enforces lease ids as a second check (§4). Recommended: yes.

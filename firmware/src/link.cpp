@@ -31,6 +31,10 @@ static Stats st;
 static uint32_t last_refusal_log = 0;
 static volatile uint8_t wifi_reason = 0;  // the last disconnect's reason, from the Wi-Fi event task
 static uint32_t last_wifi_log = 0;
+// Mirrors for other tasks (the LED task): loop() owns the real state.
+static volatile bool wifi_flag = false;
+static volatile bool session_flag = false;
+static volatile bool halted_flag = false;
 
 // What a Wi-Fi disconnect reason means for a bot that can't join.
 static const char *wifi_hint(uint8_t r) {
@@ -49,6 +53,8 @@ static const char *wifi_hint(uint8_t r) {
 static void halt(const char *what) {
     // Never return into the main loop without persistence: the motors stay
     // unauthorized (no session), and the control task keeps them asleep.
+    halted_flag = true;  // the LED task shows it (fast blink)
+    session_flag = false;
     Serial.printf("[link] FATAL: %s\n", what);
     for (;;) delay(1000);
 }
@@ -228,6 +234,7 @@ bool begin(const Callbacks &callbacks) {
     roclink_crypto_wipe(rec, sizeof(rec));
     if (rs != ROCLINK_OK) {
         Serial.printf("[link] security setup failed: %s\n", roclink_status_str(rs));
+        halted_flag = true;
         return false;
     }
     roclink_fcnt_init(&ctr, store.getULong("fcnt", 0), 0);  // continue past the reservation
@@ -292,10 +299,13 @@ void loop() {
             break;
         case omni::LinkAction::None: break;
     }
+    wifi_flag = udp_open;
+    session_flag = policy.in_session();
 }
 
-bool in_session() { return policy.in_session(); }
-bool wifi_up() { return udp_open; }
+bool in_session() { return session_flag; }
+bool wifi_up() { return wifi_flag; }
+bool halted() { return halted_flag; }
 const Stats &stats() { return st; }
 
 }  // namespace botlink

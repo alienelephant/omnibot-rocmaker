@@ -33,8 +33,11 @@ bool begin(const Callbacks &cb);
 // Call every loop.
 void loop();
 
+// Safe to call from any task (they read copies loop() keeps up to date).
 bool in_session();
 bool wifi_up();
+// Setup or persistence failed; the link has stopped for good (until reset).
+bool halted();
 
 struct Stats {
     uint32_t joins;      // JOIN_REQs built (each a new chain counter)

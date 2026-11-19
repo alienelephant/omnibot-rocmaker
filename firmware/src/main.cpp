@@ -3,6 +3,8 @@
 //   control task (200 Hz, core 1, watchdog): nFAULT -> DriveController -> motors
 //   loop() (core 1): Wi-Fi + roclink (link.cpp) -> DRIVE/STOP into the controller,
 //                    STATUS out of it
+//   LED task (50 Hz, lowest priority): the diagnostic blink codes (led_code.h),
+//                    on its own so it still shows an error when loop() halts
 //
 // The two share the controller under a mutex. The motors depend only on the
 // control task: if the link stalls, commands stop, and the deadman timer stops
@@ -16,14 +18,21 @@
 #include "config.h"
 #include "drive_controller.h"
 #include "hal_motors.h"
+#include "led_code.h"
 #include "link.h"
 #include "omni_messages.h"
 
 static constexpr uint32_t kTickMs = 5;          // 200 Hz
 static constexpr uint32_t kWatchdogMs = 1000;   // a stalled control task resets the chip
+static constexpr uint32_t kLedTickMs = 20;      // 50 Hz: plenty for a 5 Hz blink
 
 static omni::DriveController *dc = nullptr;
 static SemaphoreHandle_t dc_lock = nullptr;
+
+// For the LED task, which never takes the controller's lock.
+static volatile bool setup_done = false;
+static volatile bool setup_failed = false;
+static volatile bool fault_recent = false;  // written by the control task
 
 struct Locked {
     Locked() { xSemaphoreTake(dc_lock, portMAX_DELAY); }
@@ -77,9 +86,27 @@ static void control_task(void *) {
         {
             Locked l;
             dc->tick(now, fault, &out);
+            fault_recent = dc->fault_recent(now);
         }
         hal::motors_apply(out);
         esp_task_wdt_reset();
+    }
+}
+
+// ----------------------------------------------------------------- LED task
+
+static void led_task(void *) {
+    TickType_t last = xTaskGetTickCount();
+    for (;;) {
+        vTaskDelayUntil(&last, pdMS_TO_TICKS(kLedTickMs));
+        omni::LedInputs in;
+        in.failed = setup_failed || botlink::halted();
+        in.setup_done = setup_done;
+        in.fault = fault_recent;
+        in.wifi = botlink::wifi_up();
+        in.session = botlink::in_session();
+        const bool lit = omni::led_lit(omni::led_code(in), millis());
+        digitalWrite(pins::kLed, lit ? LOW : HIGH);  // active low
     }
 }
 
@@ -97,6 +124,8 @@ void setup() {
     hal::motors_begin();  // first: drivers asleep, inputs low
     pinMode(pins::kLed, OUTPUT);
     digitalWrite(pins::kLed, HIGH);  // off (active low)
+    // First, so the LED shows "booting", then an error if setup fails.
+    xTaskCreatePinnedToCore(led_task, "led", 2048, nullptr, 1, nullptr, 1);
     Serial.begin(115200);
     // A moment for the USB monitor to attach, so the boot lines aren't lost.
     // Without a host (on battery) this is just a 1.5 s delay, motors asleep.
@@ -112,23 +141,14 @@ void setup() {
     const botlink::Callbacks cbs = {on_command, on_session, build_status, is_active};
     if (!botlink::begin(cbs)) {
         // No security, no session: the controller never authorizes the motors.
-        for (;;) {
-            digitalWrite(pins::kLed, !digitalRead(pins::kLed));
-            delay(100);
-        }
+        // The LED task blinks the error.
+        setup_failed = true;
+        for (;;) delay(1000);
     }
+    setup_done = true;
 }
 
 void loop() {
     botlink::loop();
-
-    // The user LED: off = no Wi-Fi, blinking = joining, on = session.
-    const uint32_t now = millis();
-    bool on;
-    if (botlink::in_session()) on = true;
-    else if (botlink::wifi_up()) on = (now / 250) % 2;
-    else on = false;
-    digitalWrite(pins::kLed, on ? LOW : HIGH);
-
     vTaskDelay(1);  // yield; frames wait at most a tick
 }
