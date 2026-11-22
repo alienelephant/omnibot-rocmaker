@@ -4,3 +4,5 @@
 .vscode/launch.json
 include/secrets.h
 __pycache__/
+# OTA signing keys: private, never in git
+*.pem

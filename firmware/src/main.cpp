@@ -1,8 +1,8 @@
 // omnibot firmware: the networked build (docs/ARCHITECTURE.md sections 5-6).
 //
 //   control task (200 Hz, core 1, watchdog): nFAULT -> DriveController -> motors
-//   loop() (core 1): Wi-Fi + roclink (link.cpp) -> DRIVE/STOP into the controller,
-//                    STATUS out of it
+//   loop() (core 1): Wi-Fi + roclink (link.cpp) -> DRIVE/STOP/SELFTEST into the
+//                    controller, STATUS and TEST_REPORT out of it
 //   LED task (50 Hz, lowest priority): the diagnostic blink codes (led_code.h),
 //                    on its own so it still shows an error when loop() halts
 //
@@ -46,6 +46,7 @@ static void on_command(const omni::msg::Command &c) {
     Locked l;
     if (c.kind == omni::msg::Kind::Drive) dc->drive(c.twist, now);
     else if (c.kind == omni::msg::Kind::Stop) dc->stop(now);
+    else if (c.kind == omni::msg::Kind::SelfTest) dc->start_self_test(now, c.test_step);
 }
 
 static void on_session(bool up) {
@@ -70,7 +71,43 @@ static size_t build_status(int8_t rssi, uint8_t *out, size_t cap) {
 static bool is_active() {
     Locked l;
     const omni::State st = dc->state();
-    return st == omni::State::Driving || st == omni::State::Deadman;
+    return st == omni::State::Driving || st == omni::State::Deadman || st == omni::State::Testing;
+}
+
+// Each self-test result goes out with the next kReportSends STATUS frames, so
+// one lost frame doesn't lose it (omnibot-web tells repeats apart by `run`).
+// Only loop() calls this.
+static constexpr uint8_t kReportSends = 3;
+
+static size_t build_report(uint8_t *out, size_t cap) {
+    static uint8_t reported_run = 0, sends_left = 0;
+    omni::TestReport r;
+    {
+        Locked l;
+        r = dc->last_test();
+    }
+    if (r.run == 0) return 0;
+    if (r.run != reported_run) {
+        reported_run = r.run;
+        sends_left = kReportSends;
+        Serial.printf("[test] self-test %u: result %u, detail 0x%02X\n", r.run, (unsigned)r.result, r.detail);
+    }
+    if (sends_left == 0) return 0;
+    sends_left--;
+    return omni::msg::encode_test_report(r, out, cap);
+}
+
+// The self-test's pin check: bit i = motor pin i failed; kPinFaultLine = FAULT
+// reads low with the drivers asleep. About 5 ms, drivers asleep throughout.
+static uint8_t pin_check() {
+    hal::PinCheck pc;
+    hal::motors_pin_check(&pc);
+    uint8_t bad = 0;
+    for (int i = 0; i < omni::kMotors * 2; i++) {
+        if (pc.stuck_low[i] || pc.stuck_high[i] || pc.bridged_to[i] >= 0) bad |= (uint8_t)(1u << i);
+    }
+    if (hal::motors_fault()) bad |= omni::kPinFaultLine;
+    return bad;
 }
 
 // ------------------------------------------------------------- control task
@@ -88,7 +125,14 @@ static void control_task(void *) {
             dc->tick(now, fault, &out);
             fault_recent = dc->fault_recent(now);
         }
-        hal::motors_apply(out);
+        if (out.pin_check) {  // the self-test's first step; it leaves the drivers asleep
+            const uint8_t bad = pin_check();
+            Serial.printf("[test] self-test: pin check %s (0x%02X)\n", bad ? "FAILED" : "passed", bad);
+            Locked l;
+            dc->pin_check_done(bad, millis());
+        } else {
+            hal::motors_apply(out);
+        }
         esp_task_wdt_reset();
     }
 }
@@ -138,7 +182,7 @@ void setup() {
     start_watchdog();
     xTaskCreatePinnedToCore(control_task, "drive", 4096, nullptr, 5, nullptr, 1);
 
-    const botlink::Callbacks cbs = {on_command, on_session, build_status, is_active};
+    const botlink::Callbacks cbs = {on_command, on_session, build_status, is_active, build_report};
     if (!botlink::begin(cbs)) {
         // No security, no session: the controller never authorizes the motors.
         // The LED task blinks the error.

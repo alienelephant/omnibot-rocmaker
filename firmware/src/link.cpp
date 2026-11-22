@@ -141,6 +141,14 @@ static void send_status(bool ack) {
         return;
     }
     transmit(frame, n);
+
+    // A self-test's result rides along with the next few STATUS frames.
+    plen = cb.build_report(payload, sizeof(payload));
+    if (plen == 0) return;
+    n = roclink_client_build_data(&node, omni::msg::kSchemaTestReport, payload, plen, ROCLINK_SEND_DEFAULT, frame,
+                                  sizeof(frame));
+    if (n > 0) n = seal(frame, n, sizeof(frame));
+    if (n > 0) transmit(frame, n);
 }
 
 static void handle(uint8_t *frame, size_t len, uint32_t now) {

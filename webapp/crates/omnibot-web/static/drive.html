@@ -15,12 +15,12 @@
   <button id="leave" class="secondary">Leave</button>
 </header>
 <section class="controls">
-  <div id="dial" class="dial" role="slider" aria-label="direction of travel">
-    <div id="dial-arrow" class="dial-arrow"></div>
-    <div class="dial-center" title="tap to face forward">F</div>
-  </div>
   <div class="mid">
     <button id="stop" class="stop">STOP</button>
+    <div class="turns">
+      <div id="turn-l" class="turn" role="button" aria-label="turn left (hold): the back wheel">&#x21BA;</div>
+      <div id="turn-r" class="turn" role="button" aria-label="turn right (hold): the back wheel">&#x21BB;</div>
+    </div>
     <div class="duty" aria-label="motor drive">
       <div class="dbar"><span id="d0"></span></div>
       <div class="dbar"><span id="d1"></span></div>
@@ -28,13 +28,12 @@
     </div>
     <p id="msg" class="msg" role="status"></p>
   </div>
-  <div id="pad" class="pad" role="slider" aria-label="throttle up and down, rotate left and right">
-    <div class="pad-axis v"></div>
-    <div class="pad-axis h"></div>
-    <div id="knob" class="knob"></div>
+  <div id="stick" class="stick" role="slider" aria-label="move: drag the ball the way to go; further is faster">
+    <div class="stick-axis v"></div>
+    <div class="stick-axis h"></div>
+    <div id="ball" class="ball"></div>
   </div>
 </section>
-<p class="turn-hint">Turn your phone sideways to drive.</p>
 <script src="/drive.js"></script>
 </body>
 </html>

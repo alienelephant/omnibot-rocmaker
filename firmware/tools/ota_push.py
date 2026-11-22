@@ -24,6 +24,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 
 FIRMWARE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -109,6 +110,51 @@ def free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+def online():
+    """Can this machine reach the internet? IP addresses, so no DNS lookup can stall it."""
+    for ip in ("1.1.1.1", "8.8.8.8"):
+        try:
+            socket.create_connection((ip, 443), timeout=1.5).close()
+            return True
+        except OSError:
+            pass
+    return False
+
+
+# Loaded by PlatformIO's Python in an offline build (see offline_build_env).
+NO_DNS = '''\
+import ipaddress, socket
+_getaddrinfo = socket.getaddrinfo
+def _no_dns(host, *args, **kwargs):
+    name = host.decode() if isinstance(host, bytes) else host
+    if name and name != "localhost":
+        try:
+            ipaddress.ip_address(name.split("%")[0])
+        except ValueError:
+            raise socket.gaierror(socket.EAI_NONAME, "offline build: no DNS lookups")
+    return _getaddrinfo(host, *args, **kwargs)
+socket.getaddrinfo = _no_dns
+'''
+
+
+def offline_build_env(tmp):
+    """An environment for `pio run` with no internet, only the bots' network.
+
+    The ESP32 platform checks for the internet three times a build, by host
+    name; with no internet each DNS lookup can stall for tens of seconds, so
+    the build looks hung. The build needs no DNS when offline, so a
+    sitecustomize.py makes every host-name lookup in PlatformIO's Python fail
+    at once: the checks answer "no internet" in milliseconds and the build
+    goes on with what's installed. (The SSH tunnel to the Pi is another
+    process: untouched.)
+    """
+    with open(os.path.join(tmp, "sitecustomize.py"), "w") as f:
+        f.write(NO_DNS)
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (tmp, env.get("PYTHONPATH")) if p)
+    return env
 
 
 def curl(args, timeout):
@@ -202,8 +248,13 @@ def main():
         return
 
     if not a.no_build:
-        if subprocess.run([pio(), "run", "-d", FIRMWARE, "-e", a.env]).returncode != 0:
-            sys.exit("build failed")
+        with tempfile.TemporaryDirectory() as tmp:
+            env = None
+            if not online():
+                print("no internet: building offline (no DNS lookups, so PlatformIO's internet checks can't stall)")
+                env = offline_build_env(tmp)
+            if subprocess.run([pio(), "run", "-d", FIRMWARE, "-e", a.env], env=env).returncode != 0:
+                sys.exit("build failed")
     build = os.path.join(FIRMWARE, ".pio", "build", a.env)
     image = os.path.join(build, "firmware.signed.bin")
     plain = os.path.join(build, "firmware.bin")

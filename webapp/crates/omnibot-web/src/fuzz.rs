@@ -33,6 +33,16 @@ pub enum Step {
     Online { bot: u8, online: bool },
     /// The link to omnibot-cmd drops: every bot goes offline.
     CmdLost,
+    /// The operator answers a request, or opens or closes a bot.
+    Operator { bot: u8, act: OpAct },
+}
+
+#[derive(Arbitrary, Debug)]
+pub enum OpAct {
+    Allow,
+    Deny,
+    Open(bool),
+    End,
 }
 
 #[derive(Arbitrary, Debug)]
@@ -98,9 +108,9 @@ pub enum Cookie {
 pub enum BodyPick {
     /// An arbitrary value of the route's body type, from these bytes.
     Typed(Vec<u8>),
-    /// A claim with the bot's current code (bot 1 + n % 4; bot 4 doesn't
-    /// exist), optionally with a field the type doesn't have.
-    RealCode { bot: u8, extra_field: Option<String> },
+    /// A request for a real bot (1 + n % 4; bot 4 doesn't exist), optionally
+    /// with a field the type doesn't have.
+    RealBot { bot: u8, extra_field: Option<String> },
     Raw(Vec<u8>),
     Empty,
 }
@@ -161,6 +171,24 @@ pub async fn run(steps: Vec<Step>) -> Vec<u16> {
         match step {
             Step::Online { bot, online } => app.from_cmd(if online { CmdMsg::Online { bot } } else { CmdMsg::Offline { bot } }),
             Step::CmdLost => app.cmd_lost(),
+            Step::Operator { bot, act } => {
+                let mut reg = app.reg.lock().unwrap();
+                let now = Instant::now();
+                match act {
+                    OpAct::Allow => {
+                        let _ = reg.op_allow(bot, now);
+                    }
+                    OpAct::Deny => {
+                        reg.op_deny(bot, now);
+                    }
+                    OpAct::Open(open) => {
+                        reg.op_set_open(bot, open);
+                    }
+                    OpAct::End => {
+                        reg.op_end(bot, now);
+                    }
+                }
+            }
             Step::Request(r) => statuses.extend(request(&app, &router, r, &mut issued).await),
         }
         app.reg.lock().unwrap().check();
@@ -252,10 +280,9 @@ async fn request(app: &Arc<App>, router: &Router, r: Req, issued: &mut Vec<Strin
             },
             _ => bytes,
         },
-        BodyPick::RealCode { bot, extra_field } => {
+        BodyPick::RealBot { bot, extra_field } => {
             let bot = 1 + bot % 4;
-            let code = app.reg.lock().unwrap().op_views(Instant::now()).into_iter().find(|v| v.id == bot).map_or("000000".to_owned(), |v| v.code);
-            let mut v = serde_json::json!({ "bot": bot, "code": code });
+            let mut v = serde_json::json!({ "bot": bot });
             if let Some(f) = extra_field {
                 v[f] = serde_json::Value::Bool(true);
             }
@@ -270,7 +297,7 @@ async fn request(app: &Arc<App>, router: &Router, r: Req, issued: &mut Vec<Strin
     let res = router.clone().oneshot(req).await.expect("the router is infallible");
     let status = res.status().as_u16();
     if let Some(token) = check_response(res, &method, &own_method, &kind, &path, cross_origin).await {
-        assert!(app.reg.lock().unwrap().validate(&token).is_some(), "an issued token holds no lease");
+        assert!(app.reg.lock().unwrap().holds(&token), "an issued token holds no lease or request");
         issued.push(token);
     }
     Some(status)
@@ -295,14 +322,14 @@ async fn check_response(res: axum::response::Response, method: &Method, own_meth
     }
 
     // 2. Cookies are HttpOnly and SameSite=Strict; a session is set only by a
-    //    successful same-origin claim.
+    //    successful same-origin request.
     let mut token = None;
     for c in h.get_all(header::SET_COOKIE) {
         let c = c.to_str().expect("an ASCII cookie");
         assert!(c.contains("HttpOnly") && c.contains("SameSite=Strict"), "{what}: cookie {c}");
         let value = c.split(';').next().and_then(|kv| kv.strip_prefix("omni_session=")).unwrap_or_else(|| panic!("{what}: cookie {c}"));
         if !value.is_empty() {
-            assert!(status == StatusCode::OK && path == "/api/claim" && !cross_origin, "{what}: set a session");
+            assert!(status == StatusCode::OK && path == "/api/request" && !cross_origin, "{what}: set a session");
             token = Some(value.to_owned());
         }
     }
@@ -369,23 +396,25 @@ mod tests {
         Step::Request(Req { target, method: Verb::Route, host: Host::Ours, origin: Origin::Same, cookie, json: true, body })
     }
 
-    /// The harness reaches the deep states: a real claim, a drive session's
-    /// token, a release, and a forged cookie that gets nothing.
+    /// The harness reaches the deep states: a real request, the operator
+    /// allowing it, a release, and a forged cookie that gets nothing.
     #[test]
-    fn api_reaches_claim_and_release() {
-        let claim = Target::Api(USER_API.iter().position(|a| a.path == "/api/claim").unwrap() as u8);
+    fn api_reaches_request_and_release() {
+        let at = |path: &str| USER_API.iter().position(|a| a.path == path).unwrap() as u8;
+        let claim = Target::Api(at("/api/request"));
         let release = Target::Api(USER_API.iter().position(|a| a.path == "/api/release").unwrap() as u8);
         let bots = Target::Api(USER_API.iter().position(|a| a.path == "/api/bots").unwrap() as u8);
         let statuses = RT.with(|rt| {
             rt.block_on(run(vec![
-                req(claim, BodyPick::RealCode { bot: 0, extra_field: None }, Cookie::Absent),
+                req(claim, BodyPick::RealBot { bot: 0, extra_field: None }, Cookie::Absent),
+                Step::Operator { bot: 1, act: OpAct::Allow },
                 req(bots, BodyPick::Empty, Cookie::Issued(0)),
                 req(release, BodyPick::Empty, Cookie::Issued(0)),
-                req(Target::Api(1), BodyPick::RealCode { bot: 2, extra_field: Some("admin".into()) }, Cookie::Forged([7; 32])),
+                req(Target::Api(at("/api/request")), BodyPick::RealBot { bot: 2, extra_field: Some("admin".into()) }, Cookie::Forged([7; 32])),
                 req(Target::Uri("/../../etc/passwd".into()), BodyPick::Empty, Cookie::Absent),
             ]))
         });
-        // claimed, listed, released, refused (unknown field), sent home
+        // asked, listed, released, refused (unknown field), sent home
         assert_eq!(statuses, [200, 200, 200, 422, 303]);
     }
 

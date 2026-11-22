@@ -1,12 +1,11 @@
-// The bot list and code entry. Builds the DOM with textContent only.
+// The bot list: ask for a bot, wait for the operator, then drive.
+// Builds the DOM with textContent only.
 "use strict";
 
 const list = document.getElementById("bots");
-const form = document.getElementById("claim");
-const title = document.getElementById("claim-title");
-const codeInput = document.getElementById("code");
-const errorText = document.getElementById("claim-error");
-let chosen = null;
+const errorText = document.getElementById("error");
+const POLL_MS = 2000, POLL_WAITING_MS = 1000;
+let waiting = false;
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -15,55 +14,73 @@ function el(tag, cls, text) {
   return e;
 }
 
+function button(label, cls, fn) {
+  const b = el("button", cls, label);
+  b.addEventListener("click", fn);
+  return b;
+}
+
+async function post(path, body) {
+  errorText.textContent = "";
+  try {
+    const res = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {}),
+      credentials: "same-origin",
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) errorText.textContent = data.error ? data.error[0].toUpperCase() + data.error.slice(1) + "." : "That didn't work.";
+    return res.ok ? data : null;
+  } catch (e) {
+    errorText.textContent = "No connection to the robot server.";
+    return null;
+  }
+}
+
+async function ask(b) {
+  const r = await post("/api/request", { bot: b.id });
+  if (r && r.driving) { location.href = "/drive"; return; }
+  refresh();
+}
+
 function render(bots) {
   list.replaceChildren();
+  waiting = false;
   for (const b of bots) {
+    if (b.mine && sessionStorageGet("asked") === String(b.id)) {
+      sessionStorageSet("asked", "");
+      location.href = "/drive"; // the operator said yes
+      return;
+    }
     const li = el("li", "bot" + (b.online ? "" : " offline"));
     li.append(el("span", "name", b.name));
-    let label, action = null;
-    if (b.mine) { label = "Yours"; action = () => { location.href = "/drive"; }; }
-    else if (!b.online) label = "Offline";
-    else if (!b.free) label = "In use";
-    else { label = "Free"; action = () => choose(b); }
-    li.append(el("span", "pill " + label.toLowerCase().replace(" ", "-"), label));
-    if (action) {
-      const btn = el("button", "", b.mine ? "Drive" : "Join");
-      btn.addEventListener("click", action);
-      li.append(btn);
+    if (b.mine) {
+      li.append(el("span", "pill yours", "Yours"));
+      li.append(button("Drive", "", () => { location.href = "/drive"; }));
+    } else if (b.ticket != null) {
+      waiting = true;
+      sessionStorageSet("asked", String(b.id));
+      li.append(el("span", "pill waiting", `Requesting… #${b.ticket}`));
+      li.append(button("Cancel", "secondary", async () => { await post("/api/cancel"); refresh(); }));
+    } else if (!b.online) {
+      li.append(el("span", "pill offline", "Offline"));
+    } else if (!b.free) {
+      li.append(el("span", "pill in-use", "In use"));
+    } else {
+      li.append(el("span", "pill free", b.open ? "Open" : "Free"));
+      li.append(button(b.open ? "Drive" : "Request", "", () => ask(b)));
+    }
+    if (b.answer) {
+      li.append(el("span", "note", b.answer === "denied" ? "The operator said no." : "No answer from the operator. Try again."));
     }
     list.append(li);
   }
 }
 
-function choose(b) {
-  chosen = b;
-  title.textContent = "Drive " + b.name;
-  errorText.textContent = "";
-  codeInput.value = "";
-  form.hidden = false;
-  codeInput.focus();
-}
-
-document.getElementById("cancel").addEventListener("click", () => { form.hidden = true; chosen = null; });
-
-form.addEventListener("submit", async (ev) => {
-  ev.preventDefault();
-  const code = codeInput.value.trim();
-  if (!/^[0-9]{6}$/.test(code)) { errorText.textContent = "The code is 6 digits."; return; }
-  try {
-    const res = await fetch("/api/claim", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ bot: chosen.id, code }),
-      credentials: "same-origin",
-    });
-    if (res.ok) { location.href = "/drive"; return; }
-    const body = await res.json().catch(() => ({}));
-    errorText.textContent = body.error || "That didn't work.";
-  } catch (e) {
-    errorText.textContent = "No connection to the robot server.";
-  }
-});
+// Which bot this tab asked for, so a yes takes it straight to driving.
+function sessionStorageGet(k) { try { return sessionStorage.getItem(k); } catch (e) { return null; } }
+function sessionStorageSet(k, v) { try { sessionStorage.setItem(k, v); } catch (e) { /* private mode */ } }
 
 async function refresh() {
   try {
@@ -72,5 +89,9 @@ async function refresh() {
   } catch (e) { /* keep the last list */ }
 }
 
-refresh();
-setInterval(refresh, 2000);
+async function poll() {
+  await refresh();
+  setTimeout(poll, waiting ? POLL_WAITING_MS : POLL_MS);
+}
+
+poll();

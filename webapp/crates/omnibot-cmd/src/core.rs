@@ -4,10 +4,12 @@
 //! simulated bot.
 //!
 //! The only command paths to a bot are here, and they're the allow-list:
-//! DRIVE (clamped, rate-limited, only to an online bot) and STOP (retried
-//! until acknowledged). Nothing from the web reaches roclink any other way.
+//! DRIVE (clamped, rate-limited, only to an online bot), STOP and SELFTEST
+//! (each retried until acknowledged). Nothing from the web reaches roclink
+//! any other way.
 
 use omnibot_proto::bot::{self, Drive, Status, StopReason};
+use omnibot_proto::bot_test::TestReport;
 use omnibot_proto::ipc::{CmdMsg, WebMsg};
 use roclink::{Gateway, RxKind};
 use std::net::SocketAddr;
@@ -15,7 +17,7 @@ use std::time::{Duration, Instant};
 
 /// Faster DRIVEs for one bot are dropped (the web sends about 30 Hz).
 pub const DRIVE_MIN_INTERVAL: Duration = Duration::from_millis(15);
-/// A STOP is resent this often until the bot ACKs it...
+/// A STOP or SELFTEST is resent this often until the bot ACKs it...
 pub const STOP_RETRY: Duration = Duration::from_millis(100);
 /// ...for this long.
 pub const STOP_GIVE_UP: Duration = Duration::from_millis(1000);
@@ -30,10 +32,27 @@ pub enum Out {
     Web(CmdMsg),
 }
 
+/// A command that's resent until the bot ACKs it: a STOP or a SELFTEST.
+/// One per bot: a STOP replaces a SELFTEST still being sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Acked {
+    Stop(StopReason),
+    SelfTest(Option<u8>), // every motor, or one step
+}
+
+impl Acked {
+    fn frame(self) -> (u8, Vec<u8>) {
+        match self {
+            Acked::Stop(reason) => (bot::SCHEMA_STOP, reason.encode().to_vec()),
+            Acked::SelfTest(step) => (bot::SCHEMA_SELFTEST, bot::selftest_payload(step)),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct PendingStop {
     seq: u8,
-    reason: StopReason,
+    what: Acked,
     deadline: Instant,
     next_try: Instant,
 }
@@ -160,14 +179,22 @@ impl Core {
                             log::warn!("bot {id}: malformed STATUS {:02X?}", rx.payload());
                         }
                     }
+                } else if rx.schema() == bot::SCHEMA_TEST_REPORT {
+                    match TestReport::decode(rx.payload()) {
+                        Some(report) => out.push(Out::Web(CmdMsg::TestReport { bot: id, report })),
+                        None => {
+                            self.counters.invalid += 1;
+                            log::warn!("bot {id}: malformed TEST_REPORT {:02X?}", rx.payload());
+                        }
+                    }
                 } else {
                     self.counters.invalid += 1;
                     log::warn!("bot {id}: unexpected schema 0x{:02X}", rx.schema());
                 }
             }
             RxKind::Ack => {
-                if bot.stop.as_ref().is_some_and(|s| s.seq == rx.seq()) {
-                    log::info!("bot {id}: STOP acknowledged");
+                if let Some(s) = bot.stop.as_ref().filter(|s| s.seq == rx.seq()) {
+                    log::info!("bot {id}: {:?} acknowledged", s.what);
                     bot.stop = None;
                 }
             }
@@ -185,6 +212,7 @@ impl Core {
             WebMsg::Drive { bot, drive } => self.drive(bot, drive, now),
             WebMsg::Stop { bot } => self.begin_stop(bot, StopReason::Unspecified, now),
             WebMsg::StopAll => self.stop_all(StopReason::Operator, now),
+            WebMsg::SelfTest { bot, step } => self.begin_acked(bot, Acked::SelfTest(step), now),
         }
     }
 
@@ -228,17 +256,23 @@ impl Core {
     }
 
     fn begin_stop(&mut self, id: u8, reason: StopReason, now: Instant) -> Vec<Out> {
+        self.begin_acked(id, Acked::Stop(reason), now)
+    }
+
+    /// Starts sending a STOP or SELFTEST, replacing whatever was being sent.
+    /// (The web app checks that nobody is driving a bot it tests.)
+    fn begin_acked(&mut self, id: u8, what: Acked, now: Instant) -> Vec<Out> {
         let active = self.gw.session_active(id as u16);
         let Some(bot) = self.bot_mut(id) else {
-            log::warn!("STOP for unknown bot {id}");
+            log::warn!("{what:?} for unknown bot {id}");
             return Vec::new();
         };
         if !active {
-            return Vec::new(); // no session: its motors are already unauthorized
+            return Vec::new(); // no session: its motors are already unauthorized, and it can't test
         }
         let seq = bot.next_seq();
-        bot.stop = Some(PendingStop { seq, reason, deadline: now + STOP_GIVE_UP, next_try: now });
-        log::info!("bot {id}: STOP ({reason:?})");
+        bot.stop = Some(PendingStop { seq, what, deadline: now + STOP_GIVE_UP, next_try: now });
+        log::info!("bot {id}: {what:?}");
         self.send_stops(now)
     }
 
@@ -247,17 +281,20 @@ impl Core {
         ids.into_iter().flat_map(|id| self.begin_stop(id, reason, now)).collect()
     }
 
-    /// (Re)sends every STOP that is due, each sealed afresh with its own seq
-    /// (so the bot acts once), bound to the bot's latest STATUS.
+    /// (Re)sends every STOP or SELFTEST that is due, each sealed afresh with
+    /// its own seq (so the bot acts once), bound to the bot's latest STATUS.
     fn send_stops(&mut self, now: Instant) -> Vec<Out> {
         let mut out = Vec::new();
         for i in 0..self.bots.len() {
-            let (node, seq, reason, addr) = {
+            let (node, seq, what, addr) = {
                 let b = &mut self.bots[i];
                 let (node, bot_addr) = (b.node(), b.addr);
                 let Some(s) = b.stop.as_mut() else { continue };
                 if now >= s.deadline {
-                    log::warn!("bot {}: STOP never acknowledged (its deadman stops it anyway)", b.id);
+                    match s.what {
+                        Acked::Stop(_) => log::warn!("bot {}: STOP never acknowledged (its deadman stops it anyway)", b.id),
+                        Acked::SelfTest(_) => log::warn!("bot {}: SELFTEST never acknowledged", b.id),
+                    }
                     b.stop = None;
                     continue;
                 }
@@ -266,9 +303,10 @@ impl Core {
                 }
                 s.next_try = now + STOP_RETRY;
                 let Some(addr) = bot_addr else { continue };
-                (node, s.seq, s.reason, addr)
+                (node, s.seq, s.what, addr)
             };
-            if let Ok(frame) = self.gw.downlink(node, bot::SCHEMA_STOP, &reason.encode(), true, seq) {
+            let (schema, payload) = what.frame();
+            if let Ok(frame) = self.gw.downlink(node, schema, &payload, true, seq) {
                 out.push(Out::Udp(addr, frame));
             }
         }
@@ -455,6 +493,61 @@ mod tests {
         // An unknown node's JOIN.
         let mut other = Node::new(NET, 7, GW, &KEY1, 0, 1, 1).unwrap();
         assert!(c.on_udp(&other.join().unwrap(), evil, t).is_empty());
+    }
+
+    #[test]
+    fn selftest_is_retried_until_acked() {
+        let t = Instant::now();
+        let mut c = core(t);
+        // No session: nothing is sent.
+        assert!(c.on_web(WebMsg::SelfTest { bot: 1, step: None }, t).is_empty());
+        let mut n = online_bot(&mut c, t);
+        let first = c.on_web(WebMsg::SelfTest { bot: 1, step: None }, t);
+        let rx = n.receive(only_udp(&first));
+        assert_eq!(rx.schema(), bot::SCHEMA_SELFTEST);
+        assert_eq!(rx.payload(), &bot::SELFTEST_MOTORS);
+        let ack = rx.reply().expect("SELFTEST asks for an ACK").to_vec();
+        let again = c.tick(t + Duration::from_millis(100)); // the ACK hasn't arrived yet
+        assert_eq!(n.receive(only_udp(&again)).kind(), RxKind::Duplicate); // same seq: the bot starts once
+        c.on_udp(&ack, addr(), t + Duration::from_millis(110));
+        assert!(c.tick(t + Duration::from_millis(300)).is_empty());
+    }
+
+    #[test]
+    fn selftest_one_wheel_names_the_step() {
+        let t = Instant::now();
+        let mut c = core(t);
+        let mut n = online_bot(&mut c, t);
+        let out = c.on_web(WebMsg::SelfTest { bot: 1, step: Some(4) }, t);
+        let rx = n.receive(only_udp(&out));
+        assert_eq!(rx.schema(), bot::SCHEMA_SELFTEST);
+        assert_eq!(rx.payload(), &[bot::SELFTEST_WHEEL, 4]);
+    }
+
+    #[test]
+    fn stop_replaces_a_pending_selftest() {
+        let t = Instant::now();
+        let mut c = core(t);
+        let mut n = online_bot(&mut c, t);
+        c.on_web(WebMsg::SelfTest { bot: 1, step: None }, t); // lost
+        let out = c.on_web(WebMsg::Stop { bot: 1 }, t + Duration::from_millis(10));
+        assert_eq!(n.receive(only_udp(&out)).schema(), bot::SCHEMA_STOP);
+        let retry = c.tick(t + Duration::from_millis(110));
+        assert_eq!(n.receive(only_udp(&retry)).schema(), bot::SCHEMA_STOP, "the SELFTEST isn't sent again");
+    }
+
+    #[test]
+    fn test_reports_reach_the_web() {
+        use omnibot_proto::bot_test::TestOutcome;
+        let t = Instant::now();
+        let mut c = core(t);
+        let mut n = online_bot(&mut c, t);
+        let report = TestReport { run: 3, outcome: TestOutcome::DriverFault { step: 4 } };
+        let out = c.on_udp(&n.data(bot::SCHEMA_TEST_REPORT, &report.encode(), false).unwrap(), addr(), t);
+        assert_eq!(out, vec![Out::Web(CmdMsg::TestReport { bot: 1, report })]);
+        // A malformed one is counted and dropped.
+        assert!(c.on_udp(&n.data(bot::SCHEMA_TEST_REPORT, &[1, 3, 9, 9], false).unwrap(), addr(), t).is_empty());
+        assert_eq!(c.counters.invalid, 1);
     }
 
     #[test]

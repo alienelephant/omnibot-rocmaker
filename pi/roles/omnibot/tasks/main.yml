@@ -35,7 +35,7 @@
   run_once: true
   register: build
   changed_when: "'Compiling' in build.stderr"
-  when: omnibot_build
+  when: omnibot_build | bool  # -e omnibot_build=false passes a string
   tags: [build]
 
 # ------------------------------------------------------------ users, dirs
@@ -71,6 +71,30 @@
   loop:
     - { path: /etc/omnibot, owner: root, group: root, mode: "0755" }
     - { path: /etc/omnibot/keys, owner: botcmd, group: botcmd, mode: "0700" }
+
+# ---------------------------------------------------------------- backup
+
+# Before anything is replaced, keep what's installed now, so a bad deploy can
+# be undone: ansible-playbook rollback.yml -K (or omnibot-rollback on the Pi).
+- name: The rollback tool
+  ansible.builtin.copy:
+    src: omnibot-rollback
+    dest: /usr/local/sbin/omnibot-rollback
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Keep the installed version
+  ansible.builtin.command:
+    cmd: omnibot-rollback save {{ lookup('ansible.builtin.pipe', 'date +%Y%m%d-%H%M') }}
+  environment:
+    OMNIBOT_KEEP: "{{ omnibot_backups_keep }}"
+  register: backup
+  changed_when: backup.stdout is search('^kept')
+
+- name: Kept
+  ansible.builtin.debug:
+    msg: "{{ backup.stdout }}"
 
 # -------------------------------------------------------------- binaries
 

@@ -1,97 +1,101 @@
 // The drive page (docs/ARCHITECTURE.md section 3.5).
 //
-// Left: the direction dial; only its angle counts and it stays put (tap the
-// middle to face forward). Right: the pad; up/down is throttle, left/right
-// rotate, and it springs back to zero when released, so lifting your thumb
-// stops the bot. Sent as vx = t*sin(theta), vy = t*cos(theta), w = r.
+// The ball (right thumb): drag it the way the bot should go, measured from the
+// bot's front (up is forward, right slides right). How far it's dragged is
+// the speed. Forward and back run the front wheels (M0, M1); sideways is
+// mostly the back wheel (M2). Letting go springs it back and stops the bot.
+// The turn buttons (left thumb): hold to turn, with the back wheel (M2) only.
+// They work with the ball, so the bot can move and turn at once.
 //
 // WebSocket, binary only. Up: [vx, vy, w] (int8, -100..100) about 30 times a
-// second while the pad is held, one zero frame on release; [0x01] = STOP.
+// second while anything is held, one zero frame when it's all let go;
+// [0x01] = STOP. The bot's mixing turns these into wheel speeds (§6).
 // Down: 0x91 hello, 0x81 status, 0x82 online, 0x83 offline, 0x90 lease ended.
 "use strict";
 
 const SEND_MS = 33;
-const dial = document.getElementById("dial");
-const arrow = document.getElementById("dial-arrow");
-const pad = document.getElementById("pad");
-const knob = document.getElementById("knob");
+const DEADZONE = 0.08;  // of the ball's travel: a resting thumb doesn't creep
+const TURN = 100;       // turning: the bot scales it to the back wheel (rotate_gain)
+
+const stickEl = document.getElementById("stick");
+const ball = document.getElementById("ball");
+const turnEls = [document.getElementById("turn-l"), document.getElementById("turn-r")];
 const connEl = document.getElementById("conn");
 const stateEl = document.getElementById("state");
 const rssiEl = document.getElementById("rssi");
 const msgEl = document.getElementById("msg");
 const duty = [0, 1, 2].map((i) => document.getElementById("d" + i));
-const STATES = ["booting", "joining", "idle", "driving", "deadman", "fault"];
+const STATES = ["booting", "joining", "idle", "driving", "deadman", "fault", "testing"];
 
-let theta = 0;            // radians, 0 = the bot's front, clockwise positive
-let throttle = 0, rotate = 0;
-let padPointer = null, dialPointer = null, dialMoved = false;
+let vx = 0, vy = 0, w = 0;      // -100..100 each; vx > 0 slides right, w > 0 turns clockwise
+let stickPointer = null, turnPointer = null;
 let ws = null, leaseEnded = false, failures = 0;
 
-// ------------------------------------------------------------------ dial
+function held() { return stickPointer !== null || turnPointer !== null; }
 
-function dialAngle(ev) {
-  const r = dial.getBoundingClientRect();
-  const dx = ev.clientX - (r.left + r.width / 2);
-  const dy = ev.clientY - (r.top + r.height / 2);
-  return { a: Math.atan2(dx, -dy), d: Math.hypot(dx, dy) / (r.width / 2) };
+// 0 inside the deadzone, then 0..1 over the rest of the travel.
+function dead(m) { return m <= DEADZONE ? 0 : (m - DEADZONE) / (1 - DEADZONE); }
+
+// The ball follows the thumb, staying inside the circle.
+function setFrom(ev) {
+  const r = stickEl.getBoundingClientRect();
+  const travel = r.width / 2 - ball.offsetWidth / 2;
+  let x = (ev.clientX - (r.left + r.width / 2)) / travel;
+  let y = (ev.clientY - (r.top + r.height / 2)) / travel;
+  const m = Math.hypot(x, y);
+  if (m > 1) { x /= m; y /= m; }
+  const k = m > 0 ? dead(Math.min(m, 1)) / Math.min(m, 1) : 0;
+  vx = Math.round(x * k * 100);   // right is +vx
+  vy = Math.round(-y * k * 100);  // up the screen is forward, +vy
+  ball.style.transform = `translate(${x * travel}px, ${y * travel}px)`;
+  stickEl.classList.toggle("on", k > 0);
 }
 
-function drawDial() { arrow.style.transform = `rotate(${theta}rad)`; }
-
-dial.addEventListener("pointerdown", (ev) => {
-  dial.setPointerCapture(ev.pointerId);
-  dialPointer = ev.pointerId;
-  const { a, d } = dialAngle(ev);
-  dialMoved = d > 0.25;
-  if (dialMoved) { theta = a; drawDial(); }
-});
-dial.addEventListener("pointermove", (ev) => {
-  if (ev.pointerId !== dialPointer) return;
-  const { a, d } = dialAngle(ev);
-  if (d > 0.25) { dialMoved = true; theta = a; drawDial(); }
-});
-function dialUp(ev) {
-  if (ev.pointerId !== dialPointer) return;
-  dialPointer = null;
-  if (!dialMoved) { theta = 0; drawDial(); } // a tap in the middle: forward again
-}
-dial.addEventListener("pointerup", dialUp);
-dial.addEventListener("pointercancel", dialUp);
-
-// ------------------------------------------------------------------- pad
-
-function padSet(ev) {
-  const r = pad.getBoundingClientRect();
-  let x = (ev.clientX - (r.left + r.width / 2)) / (r.width / 2);
-  let y = (ev.clientY - (r.top + r.height / 2)) / (r.height / 2);
-  x = Math.max(-1, Math.min(1, x));
-  y = Math.max(-1, Math.min(1, y));
-  throttle = Math.round(-y * 100);
-  rotate = Math.round(x * 100);
-  knob.style.transform = `translate(${x * (r.width / 2 - 28)}px, ${y * (r.height / 2 - 28)}px)`;
+function releaseStick() {
+  if (stickPointer === null) return;
+  stickPointer = null;
+  vx = vy = 0;
+  ball.style.transform = "";
+  stickEl.classList.remove("on");
+  sendDrive(); // now, with what's left: a zero frame if nothing else is held
 }
 
-function padRelease() {
-  padPointer = null;
-  throttle = 0;
-  rotate = 0;
-  knob.style.transform = "translate(0, 0)";
-  sendDrive(); // one zero frame now
-}
-
-pad.addEventListener("pointerdown", (ev) => {
-  pad.setPointerCapture(ev.pointerId);
-  padPointer = ev.pointerId;
-  padSet(ev);
+stickEl.addEventListener("pointerdown", (ev) => {
+  if (stickPointer !== null) return; // one thumb
+  stickEl.setPointerCapture(ev.pointerId);
+  stickPointer = ev.pointerId;
+  setFrom(ev);
   sendDrive();
 });
-pad.addEventListener("pointermove", (ev) => { if (ev.pointerId === padPointer) padSet(ev); });
-pad.addEventListener("pointerup", (ev) => { if (ev.pointerId === padPointer) padRelease(); });
-pad.addEventListener("pointercancel", (ev) => { if (ev.pointerId === padPointer) padRelease(); });
+stickEl.addEventListener("pointermove", (ev) => { if (ev.pointerId === stickPointer) setFrom(ev); });
+stickEl.addEventListener("pointerup", (ev) => { if (ev.pointerId === stickPointer) releaseStick(); });
+stickEl.addEventListener("pointercancel", (ev) => { if (ev.pointerId === stickPointer) releaseStick(); });
 
-// Losing the page or focus lets go of the pad.
-document.addEventListener("visibilitychange", () => { if (document.hidden && padPointer !== null) padRelease(); });
-window.addEventListener("blur", () => { if (padPointer !== null) padRelease(); });
+// The turn buttons: hold one to turn (left anticlockwise, right clockwise), on the back wheel.
+function releaseTurn() {
+  if (turnPointer === null) return;
+  turnPointer = null;
+  w = 0;
+  for (const t of turnEls) t.classList.remove("on");
+  sendDrive();
+}
+turnEls.forEach((el, i) => {
+  el.addEventListener("pointerdown", (ev) => {
+    if (turnPointer !== null) return;
+    el.setPointerCapture(ev.pointerId);
+    turnPointer = ev.pointerId;
+    w = i === 0 ? -TURN : TURN;
+    el.classList.add("on");
+    sendDrive();
+  });
+  el.addEventListener("pointerup", (ev) => { if (ev.pointerId === turnPointer) releaseTurn(); });
+  el.addEventListener("pointercancel", (ev) => { if (ev.pointerId === turnPointer) releaseTurn(); });
+});
+
+// Losing the page or focus lets go of everything.
+function releaseAll() { releaseStick(); releaseTurn(); }
+document.addEventListener("visibilitychange", () => { if (document.hidden) releaseAll(); });
+window.addEventListener("blur", releaseAll);
 
 // --------------------------------------------------------------- sending
 
@@ -99,18 +103,13 @@ function clamp100(v) { return Math.max(-100, Math.min(100, Math.round(v))); }
 
 function sendDrive() {
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
-  const f = new Int8Array([
-    clamp100(throttle * Math.sin(theta)),
-    clamp100(throttle * Math.cos(theta)),
-    clamp100(rotate),
-  ]);
-  ws.send(f.buffer);
+  ws.send(new Int8Array([clamp100(vx), clamp100(vy), clamp100(w)]).buffer);
 }
 
-setInterval(() => { if (padPointer !== null) sendDrive(); }, SEND_MS);
+setInterval(() => { if (held()) sendDrive(); }, SEND_MS);
 
 document.getElementById("stop").addEventListener("click", () => {
-  if (padPointer !== null) padRelease();
+  releaseAll();
   if (ws && ws.readyState === WebSocket.OPEN) ws.send(new Uint8Array([0x01]).buffer);
 });
 
@@ -178,6 +177,5 @@ async function showName() {
   } catch (e) { /* keep the default */ }
 }
 
-drawDial();
 showName();
 connect();

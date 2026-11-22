@@ -16,7 +16,7 @@
 namespace botlink {
 
 struct Callbacks {
-    // A valid, authenticated DRIVE or STOP from the session's gateway.
+    // A valid, authenticated DRIVE, STOP or SELFTEST from the session's gateway.
     void (*on_command)(const omni::msg::Command &cmd);
     // A session started (true: motors may be authorized) or ended (false).
     void (*on_session)(bool up);
@@ -24,6 +24,8 @@ struct Callbacks {
     size_t (*build_status)(int8_t rssi, uint8_t *out, size_t cap);
     // The bot is moving: STATUS at the faster rate.
     bool (*is_active)();
+    // Writes a TEST_REPORT payload to send after this STATUS; 0 = none.
+    size_t (*build_report)(uint8_t *out, size_t cap);
 };
 
 // Restores the key and counters from NVS, sets up roclink, starts Wi-Fi.
@@ -43,7 +45,7 @@ struct Stats {
     uint32_t joins;      // JOIN_REQs built (each a new chain counter)
     uint32_t sessions;   // sessions started
     uint32_t sent;       // frames sent
-    uint32_t commands;   // valid DRIVE/STOP delivered
+    uint32_t commands;   // valid DRIVE/STOP/SELFTEST delivered
     uint32_t invalid;    // authentic downlink that isn't an allowed command
     uint32_t refused;    // frames that failed to open (forged, replayed, stale binding, ...)
 };

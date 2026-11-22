@@ -34,8 +34,20 @@ static void test_mix_strafe_right() {
     TEST_ASSERT_FLOAT_WITHIN(kEps, 1.0f, w[2]);
 }
 
-static void test_mix_rotate_clockwise_spins_all_wheels_equally() {
+static void test_mix_rotate_uses_the_back_wheel_only() {
     Config cfg;
+    float w[kMotors];
+    mix(cfg, Twist{0, 0, 1}, w);  // clockwise: the back wheel in reverse
+    TEST_ASSERT_FLOAT_WITHIN(kEps, 0.0f, w[0]);
+    TEST_ASSERT_FLOAT_WITHIN(kEps, 0.0f, w[1]);
+    TEST_ASSERT_FLOAT_WITHIN(kEps, -cfg.rotate_gain, w[2]);
+    mix(cfg, Twist{0, 0, -1}, w);
+    TEST_ASSERT_FLOAT_WITHIN(kEps, cfg.rotate_gain, w[2]);
+}
+
+static void test_mix_rotate_on_all_wheels_spins_in_place() {
+    Config cfg;
+    for (int i = 0; i < kMotors; i++) cfg.spin_wheels[i] = 1.0f;
     float w[kMotors];
     mix(cfg, Twist{0, 0, 1}, w);
     for (int i = 0; i < kMotors; i++) TEST_ASSERT_FLOAT_WITHIN(kEps, -cfg.rotate_gain, w[i]);
@@ -49,7 +61,7 @@ static void test_mix_normalizes_keeping_ratios() {
     for (int i = 0; i < kMotors; i++) peak = fmaxf(peak, fabsf(w[i]));
     TEST_ASSERT_FLOAT_WITHIN(kEps, 1.0f, peak);
     TEST_ASSERT_FLOAT_WITHIN(kEps, 1.0f, w[2]);
-    TEST_ASSERT_FLOAT_WITHIN(kEps, (-0.5f + 0.6f) / 1.6f, w[0]);
+    TEST_ASSERT_FLOAT_WITHIN(kEps, -0.5f / 1.6f, w[0]);  // no spin on M0 (spin_wheels)
 }
 
 static void test_mix_clamps_and_rejects_nan() {
@@ -275,7 +287,7 @@ static void test_decode_estop_and_stop() {
 static void test_decode_rejects_unknown_schemas() {
     const uint8_t p[] = {0, 0, 0, 0};
     for (int s = 0; s < 256; s++) {
-        if (s == msg::kSchemaDrive || s == msg::kSchemaStop) continue;
+        if (s == msg::kSchemaDrive || s == msg::kSchemaStop || s == msg::kSchemaSelfTest) continue;
         for (size_t len = 0; len <= 4; len++) {
             TEST_ASSERT_EQUAL(msg::Kind::Invalid, msg::decode((uint8_t)s, p, len).kind);
         }
@@ -291,11 +303,253 @@ static void test_encode_status() {
     TEST_ASSERT_EQUAL_HEX8_ARRAY(want, buf, sizeof want);
 }
 
+// ----------------------------------------------------------------- self-test
+
+// An authorized, idle controller at t = 100.
+static DriveController idle_dc(const Config &cfg, Outputs &o) {
+    DriveController dc{cfg};
+    dc.set_authorized(true, 0);
+    run(dc, 0, 100, o);
+    return dc;
+}
+
+// Ticks to `to`, recording each distinct (motor, direction) that runs, in the
+// bot's own sign (duty_percent), into steps[]; returns how many.
+static int record(DriveController &dc, uint32_t from, uint32_t to, Outputs &o, int steps[][2], int cap) {
+    int n = 0, last_m = -1, last_d = 0;
+    for (uint32_t t = from + 5; t <= to; t += 5) {
+        dc.tick(t, false, &o);
+        int8_t pct[kMotors];
+        dc.duty_percent(pct);
+        int m = -1, d = 0, running = 0;
+        for (int i = 0; i < kMotors; i++) {
+            if (pct[i] != 0) {
+                m = i;
+                d = pct[i] > 0 ? 1 : -1;
+                running++;
+            }
+        }
+        TEST_ASSERT_TRUE(running <= 1);  // one motor at a time
+        if (m >= 0) TEST_ASSERT_TRUE(o.awake);
+        if (m >= 0 && (m != last_m || d != last_d) && n < cap) {
+            steps[n][0] = m;
+            steps[n][1] = d;
+            n++;
+        }
+        last_m = m;
+        last_d = d;
+    }
+    return n;
+}
+
+static void test_self_test_runs_each_motor_both_ways() {
+    Config cfg;
+    cfg.invert[1] = true;
+    Outputs o;
+    DriveController dc = idle_dc(cfg, o);
+    dc.start_self_test(100);
+    TEST_ASSERT_TRUE(dc.testing());
+    dc.tick(105, false, &o);
+    TEST_ASSERT_TRUE(o.pin_check);  // first: the pin check, drivers asleep
+    TEST_ASSERT_FALSE(o.awake);
+    TEST_ASSERT_EQUAL(State::Testing, dc.state());
+    dc.pin_check_done(0, 105);
+    dc.tick(110, false, &o);
+    TEST_ASSERT_FALSE(o.pin_check);  // asked once only
+
+    // Step k runs from 605 + 1500 k for 1 s. Motor 1 is inverted: its output
+    // flips, the report doesn't.
+    for (uint32_t t = 115; t <= 3700; t += 5) {
+        dc.tick(t, false, &o);
+        if (t == 3700) {  // step 2: motor 1 forward
+            int8_t pct[kMotors];
+            dc.duty_percent(pct);
+            TEST_ASSERT_EQUAL_INT8(40, pct[1]);
+            TEST_ASSERT_FLOAT_WITHIN(kEps, -0.4f, o.duty[1]);
+        }
+    }
+    int steps[8][2];
+    const int n = record(dc, 3700, 9200, o, steps, 8);
+    TEST_ASSERT_EQUAL(4, n);  // steps 2-5 (0 and 1 ran above)
+    const int want[4][2] = {{1, 1}, {1, -1}, {2, 1}, {2, -1}};
+    for (int i = 0; i < 4; i++) {
+        TEST_ASSERT_EQUAL(want[i][0], steps[i][0]);
+        TEST_ASSERT_EQUAL(want[i][1], steps[i][1]);
+    }
+    TEST_ASSERT_FALSE(dc.testing());
+    TEST_ASSERT_EQUAL(State::Idle, dc.state());
+    TestReport r = dc.last_test();
+    TEST_ASSERT_EQUAL_UINT8(1, r.run);
+    TEST_ASSERT_EQUAL(TestResult::Passed, r.result);
+    // Still afterwards: the DRIVE before the test is forgotten.
+    run(dc, 9200, 9500, o);
+    for (int i = 0; i < kMotors; i++) TEST_ASSERT_EQUAL_FLOAT(0.0f, o.duty[i]);
+}
+
+static void test_self_test_timing_and_order() {
+    Outputs o;
+    DriveController dc = idle_dc(Config{}, o);
+    dc.start_self_test(100);
+    dc.tick(105, false, &o);
+    dc.pin_check_done(0, 105);
+    int steps[8][2];
+    const int n = record(dc, 105, 9200, o, steps, 8);
+    TEST_ASSERT_EQUAL(kTestSteps, n);
+    const int want[kTestSteps][2] = {{0, 1}, {0, -1}, {1, 1}, {1, -1}, {2, 1}, {2, -1}};
+    for (int i = 0; i < kTestSteps; i++) {
+        TEST_ASSERT_EQUAL(want[i][0], steps[i][0]);
+        TEST_ASSERT_EQUAL(want[i][1], steps[i][1]);
+    }
+    TEST_ASSERT_EQUAL(TestResult::Passed, dc.last_test().result);
+}
+
+static void test_self_test_one_wheel() {
+    Outputs o;
+    DriveController dc = idle_dc(Config{}, o);
+    dc.start_self_test(100, 3);  // motor 1, reverse
+    dc.tick(105, false, &o);
+    TEST_ASSERT_TRUE(o.pin_check);  // the pin check still runs first
+    dc.pin_check_done(0, 105);
+    int steps[4][2];
+    const int n = record(dc, 105, 2600, o, steps, 4);  // runs 605..2605
+    TEST_ASSERT_EQUAL(1, n);
+    TEST_ASSERT_EQUAL(1, steps[0][0]);
+    TEST_ASSERT_EQUAL(-1, steps[0][1]);
+    TEST_ASSERT_TRUE(dc.testing());
+    record(dc, 2600, 4000, o, steps, 4);
+    TEST_ASSERT_FALSE(dc.testing());
+    TEST_ASSERT_EQUAL(TestResult::Passed, dc.last_test().result);
+    for (int i = 0; i < kMotors; i++) TEST_ASSERT_EQUAL_FLOAT(0.0f, o.duty[i]);
+}
+
+static void test_self_test_duty_is_capped() {
+    Config cfg;
+    cfg.max_duty = 0.3f;
+    Outputs o;
+    DriveController dc = idle_dc(cfg, o);
+    dc.start_self_test(100);
+    dc.tick(105, false, &o);
+    dc.pin_check_done(0, 105);
+    run(dc, 105, 700, o);  // step 0 runs from 605
+    TEST_ASSERT_FLOAT_WITHIN(kEps, 0.3f, o.duty[0]);
+}
+
+static void test_self_test_refusals() {
+    Outputs o;
+    DriveController off{Config{}};
+    off.start_self_test(0);
+    TEST_ASSERT_FALSE(off.testing());
+    TEST_ASSERT_EQUAL(TestResult::Refused, off.last_test().result);
+    TEST_ASSERT_EQUAL_UINT8((uint8_t)TestRefusal::NotAuthorized, off.last_test().detail);
+
+    DriveController dc = idle_dc(Config{}, o);
+    dc.drive(Twist{0, 1, 0}, 100);
+    dc.tick(105, false, &o);
+    dc.start_self_test(105);
+    TEST_ASSERT_FALSE(dc.testing());
+    TEST_ASSERT_EQUAL_UINT8((uint8_t)TestRefusal::Busy, dc.last_test().detail);
+    TEST_ASSERT_EQUAL_UINT8(1, dc.last_test().run);
+
+    DriveController f = idle_dc(Config{}, o);
+    f.tick(105, true, &o);  // nFAULT
+    f.start_self_test(105);
+    TEST_ASSERT_FALSE(f.testing());
+    TEST_ASSERT_EQUAL_UINT8((uint8_t)TestRefusal::Fault, f.last_test().detail);
+}
+
+static void test_self_test_pin_fault_runs_no_motor() {
+    Outputs o;
+    DriveController dc = idle_dc(Config{}, o);
+    dc.start_self_test(100);
+    dc.tick(105, false, &o);
+    dc.pin_check_done(0x05 | kPinFaultLine, 105);
+    TEST_ASSERT_FALSE(dc.testing());
+    TEST_ASSERT_EQUAL(TestResult::PinFault, dc.last_test().result);
+    TEST_ASSERT_EQUAL_HEX8(0x45, dc.last_test().detail);
+    run(dc, 105, 3000, o);
+    TEST_ASSERT_FALSE(o.awake);
+    for (int i = 0; i < kMotors; i++) TEST_ASSERT_EQUAL_FLOAT(0.0f, o.duty[i]);
+}
+
+// A test with step 0 running at t = 700.
+static DriveController spinning(Outputs &o) {
+    DriveController dc = idle_dc(Config{}, o);
+    dc.start_self_test(100);
+    dc.tick(105, false, &o);
+    dc.pin_check_done(0, 105);
+    run(dc, 105, 700, o);
+    TEST_ASSERT_TRUE(o.awake);
+    return dc;
+}
+
+static void test_self_test_aborts() {
+    Outputs o;
+    DriveController a = spinning(o);
+    a.stop(700);
+    a.tick(705, false, &o);
+    TEST_ASSERT_FALSE(a.testing());
+    TEST_ASSERT_EQUAL(TestResult::Aborted, a.last_test().result);
+    TEST_ASSERT_EQUAL_UINT8((uint8_t)TestAbort::Stop, a.last_test().detail);
+    for (int i = 0; i < kMotors; i++) TEST_ASSERT_EQUAL_FLOAT(0.0f, o.duty[i]);
+
+    DriveController b = spinning(o);
+    b.drive(Twist{0, 1, 0}, 700);  // ends the test, then drives as asked
+    b.tick(705, false, &o);
+    TEST_ASSERT_EQUAL_UINT8((uint8_t)TestAbort::Drive, b.last_test().detail);
+    TEST_ASSERT_EQUAL(State::Driving, b.state());
+
+    DriveController c = spinning(o);
+    c.set_authorized(false, 700);
+    c.tick(705, false, &o);
+    TEST_ASSERT_EQUAL_UINT8((uint8_t)TestAbort::SessionLost, c.last_test().detail);
+    TEST_ASSERT_FALSE(o.awake);
+
+    DriveController d = spinning(o);
+    d.tick(705, true, &o);  // nFAULT during step 0
+    TEST_ASSERT_EQUAL(TestResult::DriverFault, d.last_test().result);
+    TEST_ASSERT_EQUAL_UINT8(0, d.last_test().detail);
+    TEST_ASSERT_EQUAL(State::Fault, d.state());
+    TEST_ASSERT_FALSE(o.awake);
+
+    // A second start while one runs is ignored: the test carries on.
+    DriveController e = spinning(o);
+    e.start_self_test(700);
+    TEST_ASSERT_TRUE(e.testing());
+    TEST_ASSERT_EQUAL_UINT8(0, e.last_test().run);
+}
+
+static void test_decode_self_test_and_encode_report() {
+    const uint8_t motors[] = {msg::kSelfTestMotors};
+    TEST_ASSERT_EQUAL(msg::Kind::SelfTest, msg::decode(msg::kSchemaSelfTest, motors, 1).kind);
+    TEST_ASSERT_EQUAL(-1, msg::decode(msg::kSchemaSelfTest, motors, 1).test_step);
+    const uint8_t other[] = {3};
+    TEST_ASSERT_EQUAL(msg::Kind::Invalid, msg::decode(msg::kSchemaSelfTest, other, 1).kind);
+    const uint8_t wheel[] = {msg::kSelfTestWheel, 5};
+    TEST_ASSERT_EQUAL(msg::Kind::SelfTest, msg::decode(msg::kSchemaSelfTest, wheel, 2).kind);
+    TEST_ASSERT_EQUAL(5, msg::decode(msg::kSchemaSelfTest, wheel, 2).test_step);
+    const uint8_t wheel_bad[] = {msg::kSelfTestWheel, 6};
+    TEST_ASSERT_EQUAL(msg::Kind::Invalid, msg::decode(msg::kSchemaSelfTest, wheel_bad, 2).kind);
+    const uint8_t wheel_short[] = {msg::kSelfTestWheel};
+    TEST_ASSERT_EQUAL(msg::Kind::Invalid, msg::decode(msg::kSchemaSelfTest, wheel_short, 1).kind);
+    const uint8_t two[] = {1, 0};
+    TEST_ASSERT_EQUAL(msg::Kind::Invalid, msg::decode(msg::kSchemaSelfTest, two, 2).kind);
+    TEST_ASSERT_EQUAL(msg::Kind::Invalid, msg::decode(msg::kSchemaSelfTest, nullptr, 1).kind);
+    TEST_ASSERT_EQUAL(msg::Kind::Invalid, msg::decode(msg::kSchemaTestReport, motors, 1).kind);  // up only
+
+    TestReport r{7, TestResult::PinFault, 0x41};
+    uint8_t buf[msg::kTestReportLen];
+    TEST_ASSERT_EQUAL(0, msg::encode_test_report(r, buf, 3));
+    TEST_ASSERT_EQUAL(msg::kTestReportLen, msg::encode_test_report(r, buf, sizeof buf));
+    const uint8_t want[] = {1, 7, 1, 0x41};  // omnibot-proto's test expects these bytes
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(want, buf, sizeof want);
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_mix_forward_uses_front_wheels_only);
     RUN_TEST(test_mix_strafe_right);
-    RUN_TEST(test_mix_rotate_clockwise_spins_all_wheels_equally);
+    RUN_TEST(test_mix_rotate_uses_the_back_wheel_only);
+    RUN_TEST(test_mix_rotate_on_all_wheels_spins_in_place);
     RUN_TEST(test_mix_normalizes_keeping_ratios);
     RUN_TEST(test_mix_clamps_and_rejects_nan);
     RUN_TEST(test_sanitize_limits);
@@ -313,5 +567,13 @@ int main() {
     RUN_TEST(test_decode_estop_and_stop);
     RUN_TEST(test_decode_rejects_unknown_schemas);
     RUN_TEST(test_encode_status);
+    RUN_TEST(test_self_test_runs_each_motor_both_ways);
+    RUN_TEST(test_self_test_timing_and_order);
+    RUN_TEST(test_self_test_one_wheel);
+    RUN_TEST(test_self_test_duty_is_capped);
+    RUN_TEST(test_self_test_refusals);
+    RUN_TEST(test_self_test_pin_fault_runs_no_motor);
+    RUN_TEST(test_self_test_aborts);
+    RUN_TEST(test_decode_self_test_and_encode_report);
     return UNITY_END();
 }

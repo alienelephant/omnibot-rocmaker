@@ -13,6 +13,7 @@ void sanitize(Config &cfg) {
     for (int i = 0; i < kMotors; i++) {
         cfg.wheel_angle_deg[i] = clampf(cfg.wheel_angle_deg[i], -360.0f, 360.0f);
         cfg.trim[i] = clampf(cfg.trim[i], 0.5f, 1.0f);
+        cfg.spin_wheels[i] = clampf(cfg.spin_wheels[i], 0.0f, 1.0f);
     }
     cfg.max_duty = clampf(cfg.max_duty, 0.0f, 1.0f);
     cfg.min_duty = clampf(cfg.min_duty, 0.0f, cfg.max_duty);
@@ -34,13 +35,14 @@ Twist clamp_twist(const Twist &t) {
 void mix(const Config &cfg, const Twist &in, float wheel[kMotors]) {
     const Twist t = clamp_twist(in);
     // Each wheel drives along the tangent at its position, (-sin a, cos a),
-    // and a counter-clockwise spin adds the same amount to every wheel.
+    // and a counter-clockwise spin adds to the wheels in spin_wheels (all
+    // equally would spin in place; the default is the back wheel only).
     // Clockwise is positive on the control, so it is subtracted.
     const float spin_ccw = -t.w * cfg.rotate_gain;
     float peak = 0.0f;
     for (int i = 0; i < kMotors; i++) {
         const float a = cfg.wheel_angle_deg[i] * (float)M_PI / 180.0f;
-        wheel[i] = -sinf(a) * t.vx + cosf(a) * t.vy + spin_ccw;
+        wheel[i] = -sinf(a) * t.vx + cosf(a) * t.vy + spin_ccw * cfg.spin_wheels[i];
         const float m = fabsf(wheel[i]);
         if (m > peak) peak = m;
     }

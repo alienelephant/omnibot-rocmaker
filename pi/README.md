@@ -30,6 +30,8 @@ Ansible for the Raspberry Pi 3 that runs the bots' access point, `omnibot-cmd` a
   - a C cross-compiler for roclink's C files: Arch `aarch64-linux-gnu-gcc`, Debian/Ubuntu `gcc-aarch64-linux-gnu`;
   - rocbotnet checked out next to omnibot-rocmaker, on a branch with roclink 0.4.
 
+  **Without a Rust toolchain** (an old macOS or Xcode): build in Docker instead. `webapp/docker/build.sh` builds both services for the Pi, then run the playbook with `-e omnibot_build=false`. `webapp/docker/build.sh cargo test` (or any command) runs in the same container, and so does `hash-password`.
+
   **On macOS** there's no `aarch64-linux-gnu-gcc`: install zig and cargo-zigbuild (`brew install zig && cargo install cargo-zigbuild`), build with `cargo zigbuild --release --target aarch64-unknown-linux-gnu -p omnibot-cmd -p omnibot-web` in `webapp/`, and run the playbook with `-e omnibot_build=false`.
 
 The services need no OpenSSL: roclink's AES comes from Rust, so the binaries depend only on glibc.
@@ -70,9 +72,19 @@ ansible-playbook site.yml -K --tags ap        # the bots' AP, DHCP and the firew
 ansible-playbook site.yml -K --tags beszel    # the Beszel agent
 ```
 
+**Rolling back.** Each `--tags omnibot` deploy first keeps what's installed on the Pi (in `/var/backups/omnibot`, the newest 5): both binaries, with the web pages built in, their configs and their systemd units. To put the previous version back and restart both services:
+```
+ansible-playbook rollback.yml -K                          # the newest kept version that differs from what's running
+ansible-playbook rollback.yml -K -e omnibot_restore=list  # what's kept
+ansible-playbook rollback.yml -K -e omnibot_restore=3     # a particular one
+```
+or on the Pi, `sudo omnibot-rollback list` / `sudo omnibot-rollback restore [N]`. A rollback keeps what it replaces, so it can be undone the same way. The next deploy installs the current code again.
+
 - **Users:** join the router's Wi-Fi, then open `http://<the Pi's address>/`, or `http://<the Pi's hostname>.local/`. A sign with two QR codes helps:
   - the router's `WIFI:T:SAE;S:<name>;P:<passphrase>;;`, to join (some iPhones want `T:WPA` even for WPA3);
   - `http://<the Pi's address>/`, to open the app.
+
+  They pick a bot and tap **Request**; you allow or deny it on the operator page, or tick a bot's **open** box to let anyone drive it without asking (that resets to closed when `omnibot-web` restarts).
 - **The bots:** in the firmware's `secrets.h`, set `WIFI_SSID "omnibot-link"` and `WIFI_PASSWORD` to `vault_ap_passphrase`, and keep `GATEWAY_IP 10, 42, 1, 1` (the default). Never put that passphrase on a sign. With a bot's Wi-Fi MAC in `omnibot_bots`, it gets a fixed address and only the listed MACs can reach omnibot-cmd's port.
 - **Operator page:** it listens on the Pi's localhost only, so tunnel to it:
   ```

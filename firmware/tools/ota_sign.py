@@ -100,7 +100,7 @@ def main():
     ap.add_argument("command", choices=["keygen", "pubkey", "sign", "verify"])
     ap.add_argument("files", nargs="*")
     ap.add_argument("--key", default=default_key())
-    a = ap.parse_args()
+    a = ap.parse_intermixed_args()
     if a.command == "keygen":
         keygen(a.key)
     elif a.command == "pubkey":

@@ -9,18 +9,9 @@
 <body class="home">
 <main>
   <h1>omnibot</h1>
-  <p class="lead">Pick a robot, then type the code the operator gives you.</p>
+  <p class="lead">Pick a robot and tap Request. The operator will let you in.</p>
   <ul id="bots" class="bots" aria-live="polite"></ul>
-  <form id="claim" class="claim" hidden>
-    <h2 id="claim-title"></h2>
-    <input id="code" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code"
-           placeholder="6-digit code" aria-label="6-digit code">
-    <div class="row">
-      <button type="submit">Drive</button>
-      <button type="button" id="cancel" class="secondary">Cancel</button>
-    </div>
-    <p id="claim-error" class="error" role="alert"></p>
-  </form>
+  <p id="error" class="error" role="alert"></p>
 </main>
 <script src="/app.js"></script>
 </body>

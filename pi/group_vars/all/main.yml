@@ -56,12 +56,13 @@ omnibot_operator_listen: "127.0.0.1:8081"             # ssh -L 8081:127.0.0.1:80
 omnibot_operator_password_hash: "{{ vault_operator_password_hash }}"
 omnibot_idle_timeout_s: 60
 omnibot_max_drive_s: 600
-omnibot_code_ttl_s: 600
+omnibot_request_timeout_s: 60                          # an unanswered request is dropped after this
 
 # --- building: on this machine, for the Pi 3 (64-bit). See README.md.
 omnibot_webapp_dir: "{{ playbook_dir }}/../webapp"
 omnibot_rust_target: aarch64-unknown-linux-gnu
 omnibot_build: true          # false: deploy what's already in webapp/target
+omnibot_backups_keep: 5      # earlier versions kept on the Pi, for rollback.yml
 
 # --- the Pi itself
 omnibot_ssh_keys_only: true  # once your key is confirmed on the Pi

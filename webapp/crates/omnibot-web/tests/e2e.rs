@@ -1,6 +1,6 @@
 //! The whole Pi side, end to end: a simulated bot joins omnibot-cmd over UDP;
-//! the operator page shows its code; a visitor claims it over HTTP and drives
-//! it over the WebSocket; the bot receives the DRIVE.
+//! a visitor asks for it over HTTP; the operator page shows the request and
+//! allows it; the visitor drives it over the WebSocket; the bot receives the DRIVE.
 
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
@@ -133,25 +133,21 @@ async fn visitor_claims_and_drives_a_bot() {
         sleep(Duration::from_millis(50)).await;
     }
 
-    // The operator page, with the password, shows the code.
+    // The visitor asks for bot 1.
+    let origin = format!("http://{listen}");
+    let (status, head, _) = http(listen, "POST", "/api/request", &[("Origin", &origin), ("Content-Type", "application/json")], r#"{"bot":1}"#).await;
+    assert_eq!(status, 200, "{head}");
+
+    // The operator page, with the password, shows the request; the operator allows it.
     let auth = format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("op:{OP_PASSWORD}")));
     let (status, _, _) = http(op, "GET", "/api/op/bots", &[], "").await;
     assert_eq!(status, 401);
     let (status, _, body) = http(op, "GET", "/api/op/bots", &[("Authorization", &auth)], "").await;
     assert_eq!(status, 200);
-    let code = serde_json::from_str::<serde_json::Value>(&body).unwrap()[0]["code"].as_str().unwrap().to_owned();
-
-    // The visitor claims bot 1.
-    let origin = format!("http://{listen}");
-    let (status, head, _) = http(
-        listen,
-        "POST",
-        "/api/claim",
-        &[("Origin", &origin), ("Content-Type", "application/json")],
-        &format!(r#"{{"bot":1,"code":"{code}"}}"#),
-    )
-    .await;
-    assert_eq!(status, 200, "{head}");
+    assert!(serde_json::from_str::<serde_json::Value>(&body).unwrap()[0]["request"]["ticket"].is_u64(), "{body}");
+    let op_origin = format!("http://{op}");
+    let (status, _, body) = http(op, "POST", "/api/op/allow", &[("Authorization", &auth), ("Origin", &op_origin), ("Content-Type", "application/json")], r#"{"bot":1}"#).await;
+    assert_eq!(status, 200, "{body}");
     let cookie = head
         .lines()
         .find_map(|l| l.strip_prefix("set-cookie: ").or_else(|| l.strip_prefix("Set-Cookie: ")))

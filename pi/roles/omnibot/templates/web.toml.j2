@@ -5,7 +5,7 @@ cmd_socket = "/run/omnibot/cmd.sock"
 operator_password_hash = "{{ omnibot_operator_password_hash }}"
 idle_timeout_s = {{ omnibot_idle_timeout_s }}
 max_drive_s = {{ omnibot_max_drive_s }}
-code_ttl_s = {{ omnibot_code_ttl_s }}
+request_timeout_s = {{ omnibot_request_timeout_s }}
 
 {% for b in omnibot_bots %}
 [[bot]]

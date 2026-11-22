@@ -1,6 +1,6 @@
 //! The two HTTP faces of omnibot-web (docs/ARCHITECTURE.md section 3):
 //!
-//! - the phones' app on the users' network: the bot list, code entry, the
+//! - the phones' app on the users' network: the bot list, asking for a bot, the
 //!   drive page and its WebSocket, and the OS connectivity checks;
 //! - the operator page, on its own listener (localhost, over SSH), behind a
 //!   password.
@@ -10,7 +10,7 @@
 //! the WebSocket must come from our own origin, and the CSP allows only our
 //! own scripts.
 
-use crate::registry::{os_rng, ClaimError, EndReason, Registry};
+use crate::registry::{os_rng, AllowError, EndReason, Granted, Registry, RequestError, TestError};
 use axum::body::Body;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Request, State};
@@ -84,6 +84,12 @@ impl App {
             CmdMsg::Offline { bot } => {
                 self.reg().set_online(bot, false);
                 bot
+            }
+            CmdMsg::TestReport { bot, report } => {
+                // For the operator page only: the drive pages never see it.
+                log::info!("bot {bot}: self-test {}: {:?}", report.run, report.outcome);
+                self.reg().set_test_report(bot, report, Instant::now());
+                return;
             }
         };
         let _ = self.events.send((bot, m));
@@ -243,12 +249,13 @@ pub static USER_API: &[ApiRoute] = &[
     ApiRoute { method: Method::GET, path: "/api/bots", body: None, statuses: &[200], handler: || get(api_bots) },
     ApiRoute {
         method: Method::POST,
-        path: "/api/claim",
-        body: json_body!(ClaimReq),
-        // ours: 200 400 403 404 409 429 503; axum's JSON rejections: 400 413 415 422
+        path: "/api/request",
+        body: json_body!(RequestReq),
+        // ours: 200 403 404 409 429 503; axum's JSON rejections: 400 413 415 422
         statuses: &[200, 400, 403, 404, 409, 413, 415, 422, 429, 503],
-        handler: || post(api_claim),
+        handler: || post(api_request),
     },
+    ApiRoute { method: Method::POST, path: "/api/cancel", body: None, statuses: &[200, 403], handler: || post(api_cancel) },
     ApiRoute { method: Method::POST, path: "/api/release", body: None, statuses: &[200, 403], handler: || post(api_release) },
     // Without a real upgrade (as in the fuzzer) axum refuses before our checks: 400, 405, 426.
     ApiRoute { method: Method::GET, path: "/ws/drive", body: None, statuses: &[400, 401, 403, 405, 426], handler: || get(ws_drive) },
@@ -273,41 +280,64 @@ async fn api_bots(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     Json(app.reg().views(token.as_deref())).into_response()
 }
 
-/// POST /api/claim: a bot and its one-time code.
+/// POST /api/request: a phone asks for a bot. An open bot is its at once;
+/// otherwise it waits for the operator, and the bot list shows the answer.
 #[derive(Debug, Deserialize)]
 #[cfg_attr(any(test, feature = "fuzz"), derive(arbitrary::Arbitrary, serde::Serialize))]
 #[serde(deny_unknown_fields)]
-pub struct ClaimReq {
+pub struct RequestReq {
     pub bot: u8,
-    pub code: String,
 }
 
-async fn api_claim(State(app): State<Arc<App>>, headers: HeaderMap, Json(req): Json<ClaimReq>) -> Response {
+fn session_cookie(token: &str) -> String {
+    format!("{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/")
+}
+
+async fn api_request(State(app): State<Arc<App>>, headers: HeaderMap, Json(req): Json<RequestReq>) -> Response {
     if !same_origin(&headers) {
         return json_error(StatusCode::FORBIDDEN, "bad origin");
     }
-    if req.code.len() != 6 || !req.code.bytes().all(|b| b.is_ascii_digit()) {
-        return json_error(StatusCode::BAD_REQUEST, "the code is 6 digits");
-    }
     let current = cookie_token(&headers);
     let mut reg = app.reg();
-    let result = reg.claim(req.bot, &req.code, current.as_deref(), Instant::now());
-    if let Ok((_, ended)) = &result {
+    let result = reg.request(req.bot, current.as_deref(), Instant::now());
+    if let Ok((_, _, ended)) = &result {
         app.ended(ended.clone());
     }
     drop(reg);
     match result {
-        Ok((token, _)) => {
-            log::info!("bot {}: claimed", req.bot);
-            let cookie = format!("{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/");
-            ([(header::SET_COOKIE, cookie)], Json(serde_json::json!({ "ok": true }))).into_response()
+        Ok((token, got, _)) => {
+            let body = match got {
+                Granted::Lease => {
+                    log::info!("bot {}: taken (open)", req.bot);
+                    serde_json::json!({ "ok": true, "driving": true })
+                }
+                Granted::Waiting(ticket) => {
+                    log::info!("bot {}: request #{ticket}", req.bot);
+                    serde_json::json!({ "ok": true, "driving": false, "ticket": ticket })
+                }
+            };
+            ([(header::SET_COOKIE, session_cookie(&token))], Json(body)).into_response()
         }
-        Err(ClaimError::WrongCode) => json_error(StatusCode::FORBIDDEN, "wrong code"),
-        Err(ClaimError::Locked) => json_error(StatusCode::TOO_MANY_REQUESTS, "too many tries: wait a minute"),
-        Err(ClaimError::Busy) => json_error(StatusCode::CONFLICT, "someone is driving this bot"),
-        Err(ClaimError::Offline) => json_error(StatusCode::SERVICE_UNAVAILABLE, "this bot is offline"),
-        Err(ClaimError::UnknownBot) => json_error(StatusCode::NOT_FOUND, "no such bot"),
+        Err(RequestError::Busy) => json_error(StatusCode::CONFLICT, "someone is driving this bot"),
+        Err(RequestError::Waiting) => json_error(StatusCode::CONFLICT, "someone else is waiting for this bot"),
+        Err(RequestError::Testing) => json_error(StatusCode::CONFLICT, "this bot is being tested: try again in a few seconds"),
+        Err(RequestError::TooMany) => json_error(StatusCode::TOO_MANY_REQUESTS, "too many requests: wait a minute"),
+        Err(RequestError::Offline) => json_error(StatusCode::SERVICE_UNAVAILABLE, "this bot is offline"),
+        Err(RequestError::UnknownBot) => json_error(StatusCode::NOT_FOUND, "no such bot"),
     }
+}
+
+/// POST /api/cancel: stop waiting. A lease the session has stays.
+async fn api_cancel(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if !same_origin(&headers) {
+        return json_error(StatusCode::FORBIDDEN, "bad origin");
+    }
+    if let Some(token) = cookie_token(&headers) {
+        if let Some(bot) = app.reg().cancel(&token) {
+            log::info!("bot {bot}: request cancelled");
+        }
+    }
+    Json(serde_json::json!({ "ok": true })).into_response()
 }
 
 async fn api_release(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
@@ -445,10 +475,12 @@ pub fn operator_router(app: Arc<App>) -> Router {
         .route("/operator.js", get(|| async { text(JS, OPERATOR_JS) }))
         .route("/style.css", get(|| async { text(CSS, STYLE_CSS) }))
         .route("/api/op/bots", get(op_bots))
-        .route("/api/op/regenerate", post(op_regenerate))
+        .route("/api/op/allow", post(op_allow))
+        .route("/api/op/deny", post(op_deny))
+        .route("/api/op/open", post(op_open))
         .route("/api/op/end", post(op_end))
-        .route("/api/op/unlock", post(op_unlock))
         .route("/api/op/stop_all", post(op_stop_all))
+        .route("/api/op/selftest", post(op_selftest))
         .layer(middleware::from_fn_with_state(app.clone(), op_auth))
         .layer(middleware::from_fn(security_headers))
         .with_state(app)
@@ -523,9 +555,45 @@ struct BotReq {
     bot: u8,
 }
 
-async fn op_regenerate(State(app): State<Arc<App>>, Json(req): Json<BotReq>) -> Response {
-    let ok = app.reg().op_regenerate(req.bot, Instant::now());
+async fn op_allow(State(app): State<Arc<App>>, Json(req): Json<BotReq>) -> Response {
+    let mut reg = app.reg();
+    let result = reg.op_allow(req.bot, Instant::now());
+    if let Ok(ended) = &result {
+        log::info!("operator: allowed the request for bot {}", req.bot);
+        app.ended(ended.clone());
+    }
+    drop(reg);
+    match result {
+        Ok(_) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(AllowError::UnknownBot) => json_error(StatusCode::NOT_FOUND, "no such bot"),
+        Err(AllowError::NoRequest) => json_error(StatusCode::CONFLICT, "nobody is waiting (they gave up, or it timed out)"),
+        Err(AllowError::Offline) => json_error(StatusCode::CONFLICT, "the bot is offline"),
+        Err(AllowError::Testing) => json_error(StatusCode::CONFLICT, "the bot is being tested"),
+    }
+}
+
+async fn op_deny(State(app): State<Arc<App>>, Json(req): Json<BotReq>) -> Response {
+    let ok = app.reg().op_deny(req.bot, Instant::now());
+    if ok {
+        log::info!("operator: denied the request for bot {}", req.bot);
+    }
     Json(serde_json::json!({ "ok": ok })).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenReq {
+    bot: u8,
+    open: bool,
+}
+
+/// Open: phones get the bot without asking. Back to closed on restart.
+async fn op_open(State(app): State<Arc<App>>, Json(req): Json<OpenReq>) -> Response {
+    if !app.reg().op_set_open(req.bot, req.open) {
+        return json_error(StatusCode::NOT_FOUND, "no such bot");
+    }
+    log::info!("operator: bot {} {}", req.bot, if req.open { "open" } else { "closed: requests need an answer" });
+    Json(serde_json::json!({ "ok": true })).into_response()
 }
 
 async fn op_end(State(app): State<Arc<App>>, Json(req): Json<BotReq>) -> Response {
@@ -538,14 +606,45 @@ async fn op_end(State(app): State<Arc<App>>, Json(req): Json<BotReq>) -> Respons
     Json(serde_json::json!({ "ok": ended })).into_response()
 }
 
-async fn op_unlock(State(app): State<Arc<App>>, Json(req): Json<BotReq>) -> Response {
-    app.reg().op_unlock(req.bot);
-    Json(serde_json::json!({ "ok": true })).into_response()
-}
-
 async fn op_stop_all(State(app): State<Arc<App>>) -> Response {
     app.stop_all();
     Json(serde_json::json!({ "ok": true })).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SelfTestReq {
+    bot: u8,
+    /// One motor, one direction for 2 s (0-5: motor step/2, forward if even);
+    /// absent: every wheel in turn.
+    #[serde(default)]
+    step: Option<u8>,
+}
+
+/// The motor self-test: each wheel forward and reverse in turn, about 10 s,
+/// or one wheel one way. SELFTEST goes out under the registry's lock, so no
+/// lease can slip in between the check and the send.
+async fn op_selftest(State(app): State<Arc<App>>, Json(req): Json<SelfTestReq>) -> Response {
+    if req.step.is_some_and(|s| s >= omnibot_proto::bot::SELFTEST_STEPS) {
+        return json_error(StatusCode::BAD_REQUEST, "no such step");
+    }
+    let mut reg = app.reg();
+    let result = reg.op_self_test(req.bot, req.step, Instant::now());
+    if result.is_ok() {
+        match req.step {
+            Some(s) => log::info!("operator: motor {} {} on bot {}", s / 2, if s % 2 == 0 { "forward" } else { "reverse" }, req.bot),
+            None => log::info!("operator: self-test on bot {}", req.bot),
+        }
+        app.send(WebMsg::SelfTest { bot: req.bot, step: req.step });
+    }
+    drop(reg);
+    match result {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(TestError::UnknownBot) => json_error(StatusCode::NOT_FOUND, "no such bot"),
+        Err(TestError::Offline) => json_error(StatusCode::CONFLICT, "the bot is offline"),
+        Err(TestError::Leased) => json_error(StatusCode::CONFLICT, "someone is driving it: end their turn first"),
+        Err(TestError::Running) => json_error(StatusCode::CONFLICT, "a self-test is already running"),
+    }
 }
 
 /// A registry with the OS random generator, for main.
@@ -566,8 +665,9 @@ mod tests {
         reg.set_online(2, true);
         let app = App::new(reg, tx, String::new());
         let claim = |id: u8| {
-            let code = app.reg().op_views(Instant::now()).into_iter().find(|v| v.id == id).unwrap().code;
-            app.reg().claim(id, &code, None, Instant::now()).unwrap().0
+            let mut r = app.reg();
+            r.op_set_open(id, true);
+            r.request(id, None, Instant::now()).unwrap().0
         };
         let (a, b) = (claim(1), claim(2));
         let drive = [10u8, 0, 0];

@@ -1,0 +1,36 @@
+# Puts an earlier version of omnibot's services back on the Pi: the binaries
+# (with the web pages built in), their configs and systemd units, as kept by
+# each deploy (roles/omnibot, omnibot-rollback). What's installed is kept
+# first, so a rollback can itself be undone.
+#
+#   ansible-playbook rollback.yml -K                          the newest kept version that differs from what's running
+#   ansible-playbook rollback.yml -K -e omnibot_restore=list  list the kept versions
+#   ansible-playbook rollback.yml -K -e omnibot_restore=3     a particular one
+#
+# The next `site.yml --tags omnibot` deploys the current code again.
+- name: omnibot rollback
+  hosts: omnibot
+  become: true
+  vars:
+    restore: "{{ omnibot_restore | default('') | string }}"
+  tasks:
+    - name: Versions kept
+      ansible.builtin.command: omnibot-rollback list
+      register: versions
+      changed_when: false
+
+    - name: Versions kept (oldest first)
+      ansible.builtin.debug:
+        msg: "{{ versions.stdout_lines }}"
+
+    - name: Restore
+      ansible.builtin.command: omnibot-rollback restore {{ restore if restore not in ['', 'list'] else '' }}
+      environment:
+        OMNIBOT_KEEP: "{{ omnibot_backups_keep | default(5) }}"
+      register: restored
+      when: restore != 'list'
+
+    - name: Restored
+      ansible.builtin.debug:
+        msg: "{{ restored.stdout }}"
+      when: restore != 'list'

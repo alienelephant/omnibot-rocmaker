@@ -26,8 +26,9 @@ pub struct Config {
     /// 0 = no limit.
     #[serde(default = "default_max_drive")]
     pub max_drive_s: u64,
-    #[serde(default = "default_code_ttl")]
-    pub code_ttl_s: u64,
+    /// A request the operator doesn't answer is dropped after this.
+    #[serde(default = "default_request_timeout")]
+    pub request_timeout_s: u64,
     #[serde(rename = "bot")]
     pub bots: Vec<BotConfig>,
 }
@@ -45,8 +46,8 @@ fn default_idle() -> u64 {
 fn default_max_drive() -> u64 {
     600
 }
-fn default_code_ttl() -> u64 {
-    600
+fn default_request_timeout() -> u64 {
+    60
 }
 
 impl Config {
@@ -79,8 +80,8 @@ impl Config {
         if !self.operator_password_hash.starts_with("$argon2") {
             bail!("operator_password_hash: make one with `omnibot-web hash-password`");
         }
-        if self.idle_timeout_s < 10 || self.code_ttl_s < 30 {
-            bail!("idle_timeout_s must be at least 10 and code_ttl_s at least 30");
+        if self.idle_timeout_s < 10 || self.request_timeout_s < 10 {
+            bail!("idle_timeout_s and request_timeout_s must be at least 10");
         }
         Ok(())
     }
@@ -89,7 +90,7 @@ impl Config {
         Limits {
             idle: Duration::from_secs(self.idle_timeout_s),
             max_drive: Duration::from_secs(self.max_drive_s),
-            code_ttl: Duration::from_secs(self.code_ttl_s),
+            request_ttl: Duration::from_secs(self.request_timeout_s),
             ..Limits::default()
         }
     }

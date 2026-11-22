@@ -1,0 +1,100 @@
+#!/bin/sh
+# Keeps earlier versions of omnibot's two services, and puts one back.
+# A version is the binaries (the web pages are built into omnibot-web), their
+# configs and their systemd units. The bot keys aren't copied: they don't
+# change with a version. Installed by Ansible (pi/roles/omnibot).
+#
+#   omnibot-rollback list            the versions kept, oldest first; "installed" marks the running one
+#   omnibot-rollback save [LABEL]    keep the installed version (skipped if the newest kept one is the same)
+#   omnibot-rollback restore [N]     put version N back and restart both services. Without N: the newest
+#                                    kept version that differs from what's installed. What was installed
+#                                    is kept first, so a restore can itself be undone.
+#
+# Versions are numbered (0001, 0002, ...) because the Pi has no clock to trust.
+# The newest $OMNIBOT_KEEP (default 5) are kept.
+set -eu
+
+DIR=/var/backups/omnibot
+KEEP=${OMNIBOT_KEEP:-5}
+FILES="/usr/local/bin/omnibot-cmd /usr/local/bin/omnibot-web
+/etc/omnibot/cmd.toml /etc/omnibot/web.toml
+/etc/systemd/system/omnibot-cmd.service /etc/systemd/system/omnibot-web.service"
+
+umask 077
+mkdir -p "$DIR"
+chmod 700 "$DIR"  # web.toml holds the operator password hash
+
+versions() { ls -1 "$DIR" | grep -E '^[0-9]{4}-' | sort || true; }
+
+# The installed files, copied into a new temporary directory (printed).
+installed() {
+    t=$(mktemp -d "$DIR/.now.XXXXXX")
+    for f in $FILES; do
+        if [ -e "$f" ]; then cp -p "$f" "$t/"; fi
+    done
+    echo "$t"
+}
+
+same() { diff -rq "$1" "$2" >/dev/null 2>&1; }
+
+save() {
+    label=$(printf '%s' "${1:-manual}" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-40)
+    now=$(installed)
+    if [ -z "$(ls -A "$now")" ]; then
+        rm -rf "$now"
+        echo "nothing installed yet"
+        return
+    fi
+    last=$(versions | tail -n 1)
+    if [ -n "$last" ] && same "$DIR/$last" "$now"; then
+        rm -rf "$now"
+        echo "already kept: $last"
+        return
+    fi
+    num=$(echo "$last" | cut -c1-4)
+    name=$(printf '%04d' "$(expr "${num:-0}" + 1)")-$label
+    mv "$now" "$DIR/$name"
+    echo "kept: $name"
+    old=$(versions | head -n -"$KEEP")
+    for v in $old; do rm -rf "${DIR:?}/$v"; done
+}
+
+list() {
+    now=$(installed)
+    for v in $(versions); do
+        if same "$DIR/$v" "$now"; then echo "$v  (installed)"; else echo "$v"; fi
+    done
+    rm -rf "$now"
+}
+
+restore() {
+    now=$(installed)
+    pick=""
+    if [ -n "${1:-}" ]; then
+        want=$1
+        case "$want" in *[!0-9]*) ;; *) want=$(printf '%04d' "$(expr "$want" + 0)") ;; esac
+        pick=$(versions | grep -E "^$want(-|\$)" | tail -n 1 || true)
+        [ -n "$pick" ] || { rm -rf "$now"; echo "no version $1 (omnibot-rollback list)" >&2; exit 1; }
+    else
+        for v in $(versions | sort -r); do
+            if ! same "$DIR/$v" "$now"; then pick=$v; break; fi
+        done
+        [ -n "$pick" ] || { rm -rf "$now"; echo "no earlier version kept" >&2; exit 1; }
+    fi
+    rm -rf "$now"
+    save before-restore >/dev/null
+    for f in $FILES; do
+        b="$DIR/$pick/$(basename "$f")"
+        if [ -e "$b" ]; then cp -p "$b" "$f"; fi
+    done
+    systemctl daemon-reload
+    systemctl restart omnibot-cmd omnibot-web
+    echo "restored: $pick"
+}
+
+case "${1:-}" in
+    list) list ;;
+    save) save "${2:-}" ;;
+    restore) restore "${2:-}" ;;
+    *) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+esac

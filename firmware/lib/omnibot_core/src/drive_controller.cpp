@@ -7,10 +7,14 @@ namespace omni {
 // true if a is at or after b, on a wrapping millisecond counter
 static bool reached(uint32_t now, uint32_t deadline) { return (int32_t)(now - deadline) >= 0; }
 
+// The self-test's steps, as in the staging bench test: motor, direction.
+static constexpr int8_t kTestStep[kTestSteps][2] = {{0, 1}, {0, -1}, {1, 1}, {1, -1}, {2, 1}, {2, -1}};
+
 DriveController::DriveController(const Config &cfg) : cfg_(cfg) { sanitize(cfg_); }
 
 void DriveController::set_authorized(bool authorized, uint32_t now_ms) {
     (void)now_ms;
+    if (testing_) finish_test(TestResult::Aborted, (uint8_t)TestAbort::SessionLost);
     authorized_ = authorized;
     have_cmd_ = false;
     stopped_ = false;
@@ -24,6 +28,7 @@ void DriveController::set_authorized(bool authorized, uint32_t now_ms) {
 
 void DriveController::drive(const Twist &t, uint32_t now_ms) {
     if (!authorized_) return;
+    if (testing_) finish_test(TestResult::Aborted, (uint8_t)TestAbort::Drive);  // then drive as asked
     mix(cfg_, t, cmd_);
     cmd_nonzero_ = false;
     for (int i = 0; i < kMotors; i++) {
@@ -38,11 +43,84 @@ void DriveController::drive(const Twist &t, uint32_t now_ms) {
 
 void DriveController::stop(uint32_t now_ms) {
     if (!authorized_) return;
+    if (testing_) finish_test(TestResult::Aborted, (uint8_t)TestAbort::Stop);
     stopped_ = true;
     cmd_nonzero_ = false;
     for (int i = 0; i < kMotors; i++) cmd_[i] = 0.0f;
     have_activity_ = true;
     last_activity_ms_ = now_ms;
+}
+
+void DriveController::finish_test(TestResult r, uint8_t detail) {
+    testing_ = false;
+    test_on_ = false;
+    report_.run = (uint8_t)(report_.run + 1 == 0 ? 1 : report_.run + 1);
+    report_.result = r;
+    report_.detail = detail;
+}
+
+void DriveController::start_self_test(uint32_t now_ms, int only_step) {
+    bool still = true;
+    for (int i = 0; i < kMotors; i++) {
+        if (current_[i] != 0.0f) still = false;
+    }
+    if (testing_) return;  // already running: one test at a time (roclink drops a repeated frame anyway)
+    if (!authorized_) return finish_test(TestResult::Refused, (uint8_t)TestRefusal::NotAuthorized);
+    if (state_ == State::Fault) return finish_test(TestResult::Refused, (uint8_t)TestRefusal::Fault);
+    if (state_ != State::Idle || !still) return finish_test(TestResult::Refused, (uint8_t)TestRefusal::Busy);
+    // Forget the last DRIVE: when the test ends the bot stays still.
+    stopped_ = true;
+    cmd_nonzero_ = false;
+    for (int i = 0; i < kMotors; i++) cmd_[i] = 0.0f;
+    have_activity_ = true;
+    last_activity_ms_ = now_ms;
+    testing_ = true;
+    test_pins_ = true;
+    test_pin_asked_ = false;
+    test_only_ = only_step >= 0 && only_step < kTestSteps ? only_step : -1;
+    test_step_ = test_only_ >= 0 ? test_only_ : 0;
+    test_on_ = false;
+}
+
+void DriveController::pin_check_done(uint8_t bad, uint32_t now_ms) {
+    if (!testing_ || !test_pins_) return;
+    if (bad != 0) return finish_test(TestResult::PinFault, bad);  // spinning could damage the XIAO
+    test_pins_ = false;
+    test_step_ = test_only_ >= 0 ? test_only_ : 0;
+    test_on_ = false;
+    test_at_ = now_ms + kTestPauseMs;
+}
+
+bool DriveController::test_tick(uint32_t now_ms, Outputs *out) {
+    out->pin_check = false;
+    for (int i = 0; i < kMotors; i++) shaped_[i] = 0.0f;
+    if (test_pins_) {
+        out->pin_check = !test_pin_asked_;  // once; the caller answers before the next tick
+        test_pin_asked_ = true;
+    } else if (reached(now_ms, test_at_)) {
+        if (test_on_) {  // a step is done: pause, or finish
+            test_on_ = false;
+            if (test_only_ >= 0 || ++test_step_ >= kTestSteps) {
+                finish_test(TestResult::Passed, 0);
+                return false;
+            }
+            test_at_ = now_ms + kTestPauseMs;
+        } else {
+            test_on_ = true;
+            test_at_ = now_ms + (test_only_ >= 0 ? kWheelStepMs : kTestStepMs);
+        }
+    }
+    if (test_on_) {
+        const int m = kTestStep[test_step_][0];
+        const float duty = kTestDuty < cfg_.max_duty ? kTestDuty : cfg_.max_duty;
+        shaped_[m] = kTestStep[test_step_][1] * duty;
+    }
+    for (int i = 0; i < kMotors; i++) out->duty[i] = cfg_.invert[i] ? -shaped_[i] : shaped_[i];
+    out->awake = test_on_;
+    // Keep the drivers' sleep timer fresh: the pauses are part of the test.
+    have_activity_ = true;
+    last_activity_ms_ = now_ms;
+    return true;
 }
 
 float DriveController::step_toward(float cur, float tgt, float dt_s) const {
@@ -86,6 +164,18 @@ void DriveController::tick(uint32_t now_ms, bool fault_active, Outputs *out) {
         fault_ms_ = now_ms;
     }
     const bool in_fault = fault_seen_ && !reached(now_ms, fault_ms_ + cfg_.fault_hold_ms);
+    out->pin_check = false;
+
+    if (testing_ && in_fault) {
+        finish_test(TestResult::DriverFault, (uint8_t)test_step_);  // then the fault path below
+    }
+    if (testing_) {  // authorized: losing the session ends the test
+        if (test_tick(now_ms, out)) {
+            state_ = State::Testing;
+            return;
+        }
+        // just finished: fall through, and the bot is idle and still
+    }
 
     bool awake = false;
     if (!authorized_) {

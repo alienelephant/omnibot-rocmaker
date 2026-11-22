@@ -9,7 +9,7 @@ operator_password_hash = "$argon2id$v=19$m=19456,t=2,p=1$..."
 
 # idle_timeout_s = 60      # a lease with no input for this long ends
 # max_drive_s = 600        # a turn's length (0 = no limit)
-# code_ttl_s = 600         # an unused code is replaced after this long
+# request_timeout_s = 60   # a request the operator doesn't answer is dropped after this
 
 [[bot]]
 id = 1

@@ -32,6 +32,10 @@ struct Config {
     float min_duty = 0.0f;
     // Wheel speed contributed by full rotate (w = 1), before normalization.
     float rotate_gain = 0.6f;
+    // How much of a turn each wheel does, 0..1. The default turns with the
+    // back wheel only (M2): the bot pivots near the front and drifts sideways
+    // a little. {1, 1, 1} spins it in place on all three wheels.
+    float spin_wheels[kMotors] = {0.0f, 0.0f, 1.0f};
 
     // Ramps, in full scale per second: 4 means 0 to full in 250 ms.
     float accel_per_s = 4.0f;

@@ -1,7 +1,7 @@
-//! omnibot-web: join a bot with its one-time code and drive it from the
+//! omnibot-web: ask for a bot (the operator allows it, or it's open) and drive it from the
 //! browser (docs/ARCHITECTURE.md section 3).
 //!
-//! - [`registry`]: codes, leases and brute-force limits (pure, unit-tested).
+//! - [`registry`]: requests, leases and open bots (pure, unit-tested).
 //! - [`app`]: the phones' app and the operator page.
 //! - [`cmdlink`]: the Unix socket to omnibot-cmd.
 //! - `fuzz` (feature `fuzz`, and in tests): the fuzz targets' logic.
